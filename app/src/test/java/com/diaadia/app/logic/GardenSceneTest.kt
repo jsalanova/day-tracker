@@ -40,4 +40,20 @@ class GardenSceneTest {
         assertEquals(3, scene.lotusCount)
         assertFalse(scene.unlockedBadges == 0)
     }
+
+    @Test fun heroLevelAndPausesUnlockKitsuneFurinFrogAndCairn() {
+        val badges = computeBadges(emptyList(), journalCount = 0, pauseCount = 2)
+        val scene = buildJapaneseGardenState(
+            badges = badges,
+            totalGardenPoints = 5,
+            heroLevel = 4,
+            activeHabitsWithProgress = 2,
+            pauseCount = 2,
+        )
+        assertTrue(GardenBloom.POND_FROG in scene.blooms)
+        assertTrue(GardenBloom.ZEN_CAIRN in scene.blooms)
+        assertTrue(GardenBloom.FURIN_CHIME in scene.blooms)
+        assertTrue(GardenBloom.KITSUNE_SPIRIT in scene.blooms)
+        assertEquals(4, scene.cairnStones)
+    }
 }
