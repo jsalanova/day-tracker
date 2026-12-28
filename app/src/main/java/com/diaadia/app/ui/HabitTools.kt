@@ -22,6 +22,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.diaadia.app.data.EntryChange
 import com.diaadia.app.data.GoalType
 import com.diaadia.app.data.Habit
@@ -44,18 +45,33 @@ internal fun HomeDayStrip(
     today: Long,
     selectedDay: Long,
     dayStates: Map<Long, DayStripState> = emptyMap(),
+    weekOffset: Int = 0,
+    onWeekOffsetChange: ((Int) -> Unit)? = null,
     onSelect: (Long) -> Unit,
 ) {
     val palette = MaterialTheme.colorScheme
     val dayLetters = listOf("L", "M", "X", "J", "V", "S", "D")
+    val endDay = today - weekOffset * 7L
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onWeekOffsetChange != null) {
+                Box(
+                    Modifier
+                        .size(width = 22.dp, height = 46.dp)
+                        .background(palette.surfaceContainer, RoundedCornerShape(10.dp))
+                        .clickable { onWeekOffsetChange((weekOffset + 1).coerceAtMost(12)) }
+                        .semantics { contentDescription = "Semana anterior" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("‹", style = MaterialTheme.typography.titleMedium, color = palette.onSurfaceVariant)
+                }
+            }
             for (offset in 6 downTo 0) {
-                val day = today - offset
+                val day = endDay - offset
                 val date = LocalDate.ofEpochDay(day)
                 val selected = day == selectedDay
                 val isToday = day == today
@@ -77,23 +93,23 @@ internal fun HomeDayStrip(
                 Column(
                     Modifier
                         .weight(1f)
-                        .background(bg, RoundedCornerShape(14.dp))
+                        .background(bg, RoundedCornerShape(13.dp))
                         .then(
-                            if (isToday && !selected) Modifier.border(1.dp, palette.primary, RoundedCornerShape(14.dp))
+                            if (isToday && !selected) Modifier.border(1.dp, palette.primary, RoundedCornerShape(13.dp))
                             else Modifier
                         )
                         .clickable { onSelect(day) }
-                        .padding(vertical = 5.dp)
+                        .padding(vertical = 4.dp)
                         .semantics {
                             contentDescription = if (isToday) "Hoy, ${date.dayOfMonth}" else "${date.format(stripDateFormat)}"
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     Text(
                         dow,
                         style = MaterialTheme.typography.labelSmall,
-                        color = fg.copy(alpha = 0.8f),
+                        color = fg.copy(alpha = 0.78f),
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -105,22 +121,55 @@ internal fun HomeDayStrip(
                         maxLines = 1,
                         softWrap = false,
                     )
-                    when (state) {
-                        DayStripState.DONE -> Box(
-                            Modifier.size(5.dp).background(if (selected) palette.onPrimary else palette.primary, CircleShape)
-                        )
-                        DayStripState.PARTIAL -> Box(
-                            Modifier.size(5.dp).background((if (selected) palette.onPrimary else palette.primary).copy(alpha = 0.42f), CircleShape)
-                        )
-                        DayStripState.PAUSED -> Box(
-                            Modifier.width(8.dp).height(2.dp).background(fg.copy(alpha = 0.4f), CircleShape)
-                        )
-                        DayStripState.NONE -> Spacer(Modifier.height(5.dp))
+                    Box(Modifier.height(12.dp), contentAlignment = Alignment.Center) {
+                        when (state) {
+                            DayStripState.DONE -> Text(
+                                "✓",
+                                fontSize = 10.sp,
+                                lineHeight = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (selected) palette.onPrimary else palette.primary,
+                                maxLines = 1,
+                            )
+                            DayStripState.PARTIAL -> Box(
+                                Modifier
+                                    .width(10.dp)
+                                    .height(3.dp)
+                                    .background((if (selected) palette.onPrimary else palette.primary).copy(alpha = 0.55f), CircleShape)
+                            )
+                            DayStripState.PAUSED -> Box(
+                                Modifier.width(8.dp).height(2.dp).background(fg.copy(alpha = 0.35f), CircleShape)
+                            )
+                            DayStripState.NONE -> Spacer(Modifier.size(4.dp))
+                        }
                     }
                 }
             }
+            if (onWeekOffsetChange != null) {
+                val canGoNext = weekOffset > 0
+                Box(
+                    Modifier
+                        .size(width = 22.dp, height = 46.dp)
+                        .background(
+                            palette.surfaceContainer.copy(alpha = if (canGoNext) 1f else 0.35f),
+                            RoundedCornerShape(10.dp),
+                        )
+                        .then(
+                            if (canGoNext) Modifier.clickable { onWeekOffsetChange((weekOffset - 1).coerceAtLeast(0)) }
+                            else Modifier
+                        )
+                        .semantics { contentDescription = "Semana siguiente" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "›",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.onSurfaceVariant.copy(alpha = if (canGoNext) 1f else 0.30f),
+                    )
+                }
+            }
         }
-        if (selectedDay != today) {
+        if (selectedDay != today || weekOffset > 0) {
             val label = LocalDate.ofEpochDay(selectedDay).format(stripDateFormat).replaceFirstChar { it.uppercase() }
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -131,7 +180,7 @@ internal fun HomeDayStrip(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "Registrando: $label",
+                        if (selectedDay != today) "Registrando: $label" else "Semana anterior",
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.onTertiaryContainer,
@@ -139,11 +188,121 @@ internal fun HomeDayStrip(
                         overflow = TextOverflow.Ellipsis,
                     )
                     TextButton(
-                        onClick = { onSelect(today) },
+                        onClick = {
+                            onWeekOffsetChange?.invoke(0)
+                            onSelect(today)
+                        },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     ) {
-                        Text("Volver a hoy", style = MaterialTheme.typography.labelMedium)
+                        Text("Volver a hoy", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FocusNextHabitBanner(
+    stats: HabitStats,
+    onAction: () -> Unit,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = MaterialTheme.colorScheme
+    val habit = stats.progress.habit
+    val p = stats.progress
+    val actionLabel = when {
+        p.canConfirm -> "Confirmar 0"
+        habit.goalType == GoalType.MINIMUM && p.target == 1 -> "✓ Hecho"
+        else -> "+${habit.formatAmount(habit.effectiveStep)}"
+    }
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(16.dp),
+        color = palette.secondaryContainer.copy(alpha = 0.72f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, palette.primary.copy(alpha = 0.25f)),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(habit.emoji, style = MaterialTheme.typography.titleMedium)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "🎯 Siguiente paso ahora",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    habit.name + if (habit.goalType == GoalType.MINIMUM && p.target > 1) " (${habit.formatAmount(p.value)}/${habit.formatAmount(p.target)})" else "",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            FilledTonalButton(
+                onClick = onAction,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.heightIn(min = 32.dp),
+            ) {
+                Text(actionLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            }
+            Text(
+                "✕",
+                Modifier
+                    .clickable(onClick = onDismiss)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun QuickMoodCheckInStrip(
+    onPickMood: (Mood) -> Unit,
+) {
+    val palette = MaterialTheme.colorScheme
+    val options = listOf(
+        Mood.GREAT to "😄",
+        Mood.GOOD to "🙂",
+        Mood.NEUTRAL to "😐",
+        Mood.LOW to "🙁",
+        Mood.VERY_LOW to "😢",
+    )
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = palette.surfaceContainer,
+        border = androidx.compose.foundation.BorderStroke(1.dp, palette.outlineVariant.copy(alpha = 0.55f)),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                "¿Cómo vas hoy?",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            options.forEach { (mood, emoji) ->
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .background(palette.surfaceContainerHigh, CircleShape)
+                        .clickable { onPickMood(mood) }
+                        .semantics { contentDescription = "Ánimo ${mood.name}" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(emoji, fontSize = 16.sp)
                 }
             }
         }

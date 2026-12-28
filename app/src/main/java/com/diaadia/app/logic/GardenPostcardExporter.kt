@@ -118,13 +118,15 @@ object GardenPostcardExporter {
 
         // Companion
         val compRes = when (style.companion) {
-            GardenCompanion.CAT -> R.drawable.garden_comp_cat
-            GardenCompanion.KITSUNE -> R.drawable.garden_comp_kitsune
+            GardenCompanion.CAT -> if (nightMode) R.drawable.garden_comp_cat else R.drawable.garden_comp_cat_awake
+            GardenCompanion.KITSUNE -> if (nightMode) R.drawable.garden_comp_kitsune else R.drawable.garden_kitsune_sit
             GardenCompanion.DUCKLINGS -> R.drawable.garden_comp_duck
             GardenCompanion.TURTLE -> R.drawable.garden_comp_turtle
             GardenCompanion.CRANE -> R.drawable.garden_comp_crane
             GardenCompanion.SPIRITS -> R.drawable.garden_comp_kodama
-            else -> if (GardenBloom.KITSUNE_SPIRIT in gardenState.blooms) R.drawable.garden_comp_kitsune else null
+            else -> if (GardenBloom.KITSUNE_SPIRIT in gardenState.blooms) {
+                if (nightMode) R.drawable.garden_comp_kitsune else R.drawable.garden_kitsune_sit
+            } else null
         }
         if (compRes != null) {
             drawRes(compRes, RectF(pad + sceneSize * 0.08f, pad + sceneSize * 0.64f, pad + sceneSize * 0.24f, pad + sceneSize * 0.80f))

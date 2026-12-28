@@ -4,9 +4,13 @@ import com.diaadia.app.data.paused
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,15 +22,26 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.diaadia.app.data.GoalType
 import com.diaadia.app.data.Habit
 import com.diaadia.app.data.TrackingMode
@@ -45,6 +60,7 @@ import com.diaadia.app.logic.formatPace
 import com.diaadia.app.logic.limitState
 import com.diaadia.app.logic.monday
 import com.diaadia.app.logic.projectProgress
+import com.diaadia.app.logic.resolvedRpgAttribute
 import com.diaadia.app.logic.timingSummary
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -112,12 +128,14 @@ fun Progress.status(hearts: Boolean) = when {
     else -> "Faltan ${target - value}"
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GoalCard(
     stats: HabitStats,
     today: Long,
     open: () -> Unit,
     change: (Int) -> Unit,
+    compact: Boolean = false,
     onQuickEntry: (() -> Unit)? = null,
     onTimer: (() -> Unit)? = null,
     onToggleSubtask: ((Int) -> Unit)? = null,
@@ -134,6 +152,7 @@ fun GoalCard(
     val habitPaused = habit.isPausedOn(today)
     val paused = globalPaused || habitPaused
     val activeToday = !paused && habit.isScheduledOn(today)
+    val rpgAttr = remember(habit.rpgAttribute, habit.name, habit.emoji, habit.groupName) { habit.resolvedRpgAttribute() }
     val hasTimer = onTimer != null && (
         habit.timerMinutes > 0 ||
             habit.unit.equals("min", ignoreCase = true) ||
@@ -160,46 +179,146 @@ fun GoalCard(
         },
         label = "Meta",
     )
-    Card(
-        onClick = open,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = background),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+
+    // Smooth elastic swipe gestures (Right = complete/+step, Left = quick options/note/skip)
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val thresholdPx = with(density) { 68.dp.toPx() }
+    val maxDragPx = with(density) { 96.dp.toPx() }
+    var rawDragX by remember(habit.id, today) { mutableFloatStateOf(0f) }
+    var dragging by remember(habit.id, today) { mutableStateOf(false) }
+    var crossedHaptic by remember(habit.id, today) { mutableStateOf(false) }
+    val animatedOffsetX by animateFloatAsState(
+        targetValue = if (dragging) rawDragX else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        label = "SwipeOffset",
+    )
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .then(
+                if (activeToday) {
+                    Modifier.pointerInput(habit.id, today, p.canConfirm, oneTapBinary, p.met, step) {
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                dragging = true
+                                crossedHaptic = false
+                            },
+                            onHorizontalDrag = { _, dragAmount ->
+                                val next = (rawDragX + dragAmount).coerceIn(
+                                    if (onQuickEntry != null) -maxDragPx else 0f,
+                                    maxDragPx,
+                                )
+                                if (!crossedHaptic && kotlin.math.abs(next) >= thresholdPx) {
+                                    crossedHaptic = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                } else if (crossedHaptic && kotlin.math.abs(next) < thresholdPx * 0.7f) {
+                                    crossedHaptic = false
+                                }
+                                rawDragX = next
+                            },
+                            onDragCancel = {
+                                dragging = false
+                                rawDragX = 0f
+                            },
+                            onDragEnd = {
+                                val finalX = rawDragX
+                                dragging = false
+                                rawDragX = 0f
+                                if (finalX >= thresholdPx) {
+                                    when {
+                                        p.canConfirm -> change(0)
+                                        oneTapBinary -> change(if (p.met) -1 else 1)
+                                        else -> change(step)
+                                    }
+                                } else if (finalX <= -thresholdPx && onQuickEntry != null) {
+                                    onQuickEntry()
+                                }
+                            },
+                        )
+                    }
+                } else Modifier,
+            ),
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    Modifier.size(38.dp).background(accent.copy(alpha = 0.15f), RoundedCornerShape(13.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(habit.emoji, style = MaterialTheme.typography.titleLarge)
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        habit.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+        // Reveal action backdrop when swiping!
+        if (kotlin.math.abs(animatedOffsetX) > 4f) {
+            val isRight = animatedOffsetX > 0f
+            val ready = kotlin.math.abs(animatedOffsetX) >= thresholdPx
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(
+                        if (isRight) accent.copy(alpha = if (ready) 0.34f else 0.16f)
+                        else palette.tertiaryContainer.copy(alpha = if (ready) 0.85f else 0.45f),
                     )
-                    Text(
-                        if (oneTapBinary && p.met) p.status(LocalAppearance.current.hearts) else habit.description(today),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (oneTapBinary && p.met) palette.primary else palette.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (habit.cue.isNotBlank()) {
+                    .padding(horizontal = 18.dp),
+                contentAlignment = if (isRight) Alignment.CenterStart else Alignment.CenterEnd,
+            ) {
+                Text(
+                    if (isRight) {
+                        when {
+                            p.canConfirm -> "✓ Confirmar 0"
+                            oneTapBinary && p.met -> "↶ Desmarcar"
+                            oneTapBinary -> "✓ Completar"
+                            else -> "+${habit.formatAmount(step)}"
+                        }
+                    } else "⋮ Opciones",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isRight) palette.onSurface else palette.onTertiaryContainer,
+                )
+            }
+        }
+
+        Card(
+            onClick = open,
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(animatedOffsetX.roundToInt(), 0) },
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = background),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        ) {
+            Column(
+                Modifier.padding(horizontal = 13.dp, vertical = if (compact) 8.dp else 9.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        Modifier.size(if (compact) 34.dp else 38.dp).background(accent.copy(alpha = 0.15f), RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(habit.emoji, style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
+                    }
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            "↳ ${habit.cue}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.primary.copy(alpha = 0.85f),
+                            habit.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = if (compact) 1 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val baseDesc = if (oneTapBinary && p.met) p.status(LocalAppearance.current.hearts) else habit.description(today)
+                        val showAttr = !(oneTapBinary && p.met)
+                        Text(
+                            if (showAttr) "$baseDesc · ${rpgAttr.emoji} ${rpgAttr.shortLabel}" else baseDesc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (oneTapBinary && p.met) palette.primary else palette.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (!compact && habit.cue.isNotBlank()) {
+                            Text(
+                                "↳ ${habit.cue}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primary.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                }
                 if (challenge != null) {
                     val label = if (challenge.won) "🏆 Reto" else "🎯 ${challenge.completedDays}/${challenge.targetDays}d"
                     Text(
@@ -305,7 +424,21 @@ fun GoalCard(
                 return@Column
             }
             if (!oneTapBinary) {
-                if (habit.goalType != GoalType.MAXIMUM) {
+                if (habit.goalType == GoalType.MAXIMUM) {
+                    val ratio = if (p.target <= 0) {
+                        if (p.value > 0) 1f else 0f
+                    } else (p.value.toFloat() / p.target).coerceIn(0f, 1f)
+                    val animatedRatio by animateFloatAsState(ratio, label = "Limite")
+                    val barColor = if (p.todayCount == null) palette.outlineVariant
+                    else habit.limitState(today, p.value).tint()
+                    LinearProgressIndicator(
+                        progress = { animatedRatio },
+                        modifier = Modifier.fillMaxWidth().height(5.dp),
+                        color = barColor,
+                        trackColor = barColor.copy(alpha = 0.16f),
+                        drawStopIndicator = {},
+                    )
+                } else {
                     val progress by animateFloatAsState((p.value.toFloat() / p.target.coerceAtLeast(1)).coerceAtMost(1f), label = "Objetivo")
                     LinearProgressIndicator(
                         progress = { progress },
@@ -358,14 +491,30 @@ fun GoalCard(
                             maxLines = 1,
                             softWrap = false,
                         )
-                        FilledIconButton(
-                            onClick = { change(step) },
-                            modifier = Modifier.semantics { contentDescription = "Sumar en ${habit.name}" },
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.primary,
+                            contentColor = palette.onPrimary,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = { change(step) },
+                                    onLongClick = if (onQuickEntry != null) {
+                                        {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onQuickEntry()
+                                        }
+                                    } else null,
+                                )
+                                .semantics { contentDescription = "Sumar en ${habit.name}" },
                         ) {
-                            if (step > 1 || habit.safeScale > 1) {
-                                Text("+${habit.formatAmount(step)}", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
-                            } else {
-                                Icon(Icons.Default.Add, contentDescription = null)
+                            Box(contentAlignment = Alignment.Center) {
+                                if (step > 1 || habit.safeScale > 1) {
+                                    Text("+${habit.formatAmount(step)}", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                } else {
+                                    Icon(Icons.Default.Add, contentDescription = null)
+                                }
                             }
                         }
                     }
@@ -498,8 +647,9 @@ fun GoalCard(
                     )
                 }
             }
-            WeekStrip(stats, today, accent)
+            if (!compact) WeekStrip(stats, today, accent)
         }
+    }
     }
 }
 

@@ -113,7 +113,22 @@ data class GardenStyle(
     val companion: GardenCompanion = GardenCompanion.NONE,
     val structure: GardenStructure = GardenStructure.NONE,
     val syncMoodWeather: Boolean = true,
-)
+    val secondaryCompanion: GardenCompanion = GardenCompanion.NONE,
+    val hiddenBlooms: Set<GardenBloom> = emptySet(),
+) {
+    fun visibleBlooms(unlocked: Set<GardenBloom>): Set<GardenBloom> = unlocked - hiddenBlooms
+
+    fun activeCompanions(unlockedBlooms: Set<GardenBloom>): Set<GardenCompanion> {
+        val visible = visibleBlooms(unlockedBlooms)
+        val out = linkedSetOf<GardenCompanion>()
+        if (companion != GardenCompanion.NONE) out += companion
+        if (secondaryCompanion != GardenCompanion.NONE && secondaryCompanion != companion) out += secondaryCompanion
+        if (GardenCompanion.KITSUNE !in out && companion == GardenCompanion.NONE && GardenBloom.KITSUNE_SPIRIT in visible) {
+            out += GardenCompanion.KITSUNE
+        }
+        return out
+    }
+}
 
 fun Collection<HabitStats>.gardenTotalPoints(): Int =
     sumOf { it.plant().let { p -> p.points + p.lost } }

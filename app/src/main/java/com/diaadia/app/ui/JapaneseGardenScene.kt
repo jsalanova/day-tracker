@@ -72,8 +72,12 @@ import androidx.compose.ui.unit.sp
 import com.diaadia.app.R
 import com.diaadia.app.data.Mood
 import com.diaadia.app.logic.CreatureBehavior
+import com.diaadia.app.logic.DailyGardenEvent
+import com.diaadia.app.logic.FROG_PAD_0
+import com.diaadia.app.logic.FROG_PAD_1
 import com.diaadia.app.logic.GardenBackdrop
 import com.diaadia.app.logic.GardenBloom
+import com.diaadia.app.logic.GardenCareAction
 import com.diaadia.app.logic.GardenCompanion
 import com.diaadia.app.logic.GardenDecor
 import com.diaadia.app.logic.GardenSeason
@@ -83,17 +87,33 @@ import com.diaadia.app.logic.GardenStyle
 import com.diaadia.app.logic.HabitPlantSpecies
 import com.diaadia.app.logic.HabitStats
 import com.diaadia.app.logic.JapaneseGardenState
+import com.diaadia.app.logic.LiveButterflyAgent
+import com.diaadia.app.logic.LiveDragonflyState
+import com.diaadia.app.logic.LiveFrogState
+import com.diaadia.app.logic.LiveKoiAgent
+import com.diaadia.app.logic.LiveSparrowState
 import com.diaadia.app.logic.LivingKitsuneState
 import com.diaadia.app.logic.Plant
 import com.diaadia.app.logic.PlantSpecies
 import com.diaadia.app.logic.PlantStage
 import com.diaadia.app.logic.PotStyle
+import com.diaadia.app.logic.SparrowMode
+import com.diaadia.app.logic.createInitialButterflies
+import com.diaadia.app.logic.createInitialKoiAgents
+import com.diaadia.app.logic.dailyGardenEventForDay
 import com.diaadia.app.logic.directKitsuneTo
+import com.diaadia.app.logic.flutterSparrowToNextPerch
 import com.diaadia.app.logic.gardenWindGust
 import com.diaadia.app.logic.lunarPhaseForDay
 import com.diaadia.app.logic.plant
 import com.diaadia.app.logic.resolvedRpgAttribute
+import com.diaadia.app.logic.stepButterflies
+import com.diaadia.app.logic.stepDragonflyAgent
+import com.diaadia.app.logic.stepFrogAgent
 import com.diaadia.app.logic.stepKitsuneAgent
+import com.diaadia.app.logic.stepKoiAgents
+import com.diaadia.app.logic.stepSparrowAgent
+import com.diaadia.app.logic.triggerFrogLeap
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.delay
 import java.time.LocalDate
@@ -118,12 +138,11 @@ private data class TapRipple(val xFrac: Float, val yFrac: Float, val createdAt: 
 private class LiveGardenSim {
     var lastTimeSec: Float = -1f
     var kitsune: LivingKitsuneState = LivingKitsuneState()
-    var frogPadIndex: Int = 0
-    var frogX: Float = 0.34f
-    var frogY: Float = 0.685f
-    var frogFacingRight: Boolean = false
-    var nextAutoHopSec: Float = 9.5f
-    var frogHopStartSec: Float = -10f
+    var frog: LiveFrogState = LiveFrogState()
+    var koi: List<LiveKoiAgent> = createInitialKoiAgents(4)
+    var butterflies: List<LiveButterflyAgent> = createInitialButterflies()
+    var dragonfly: LiveDragonflyState = LiveDragonflyState()
+    var sparrow: LiveSparrowState = LiveSparrowState()
 }
 
 @DrawableRes
@@ -294,15 +313,17 @@ internal fun GhibliMiniPreview(
     val effectiveBackdrop = style.backdrop.resolveForHour(LocalTime.now().hour)
     val nightMode = effectiveBackdrop == GardenBackdrop.NIGHT
     val bgRes = gardenBackgroundRes(style, nightMode, effectiveBackdrop)
-    val companionRes = when (style.companion) {
-        GardenCompanion.CAT -> R.drawable.garden_comp_cat
-        GardenCompanion.KITSUNE -> R.drawable.garden_comp_kitsune
+    fun companionDrawable(c: GardenCompanion): Int? = when (c) {
+        GardenCompanion.CAT -> if (nightMode) R.drawable.garden_comp_cat else R.drawable.garden_comp_cat_awake
+        GardenCompanion.KITSUNE -> if (nightMode) R.drawable.garden_comp_kitsune else R.drawable.garden_kitsune_sit
         GardenCompanion.TURTLE -> R.drawable.garden_comp_turtle
         GardenCompanion.CRANE -> R.drawable.garden_comp_crane
         GardenCompanion.SPIRITS -> R.drawable.garden_comp_kodama
         GardenCompanion.DUCKLINGS -> R.drawable.garden_comp_duck
         GardenCompanion.NONE -> null
     }
+    val companionRes = companionDrawable(style.companion)
+    val secondaryRes = if (style.secondaryCompanion != style.companion) companionDrawable(style.secondaryCompanion) else null
     val structureRes = when (style.structure) {
         GardenStructure.BAMBOO_FOUNTAIN -> R.drawable.garden_struct_fountain
         GardenStructure.TORII_GATE -> R.drawable.garden_struct_torii
@@ -329,6 +350,13 @@ internal fun GhibliMiniPreview(
             colorFilter = speciesPlantColorFilter(style.species, nightMode, style.backdrop == GardenBackdrop.SUNSET),
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).size(66.dp),
         )
+        if (secondaryRes != null) {
+            Image(
+                painter = painterResource(secondaryRes),
+                contentDescription = style.secondaryCompanion.label,
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = 10.dp).size(42.dp),
+            )
+        }
         if (companionRes != null) {
             Image(
                 painter = painterResource(companionRes),
@@ -376,6 +404,11 @@ internal fun JapaneseGardenScene(
     audioEnabled: Boolean = false,
     onToggleAudio: (() -> Unit)? = null,
     onCareInteraction: (() -> Unit)? = null,
+    companionDisplayName: String = "Kitsune",
+    careActionTrigger: Pair<GardenCareAction, Int>? = null,
+    dailyEvent: DailyGardenEvent = dailyGardenEventForDay(LocalDate.now().toEpochDay()),
+    dailyGiftAvailable: Boolean = false,
+    onCollectDailyGift: (() -> Unit)? = null,
     fullscreenMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -405,8 +438,10 @@ internal fun JapaneseGardenScene(
     val lotusGold = ImageBitmap.imageResource(R.drawable.garden_lotus_gold)
     val floatingLantern = ImageBitmap.imageResource(R.drawable.garden_floating_lantern)
     val butterflyBitmap = ImageBitmap.imageResource(R.drawable.garden_butterfly)
+    val butterflyFlapBitmap = ImageBitmap.imageResource(R.drawable.garden_butterfly_flap)
     val dragonflyBitmap = ImageBitmap.imageResource(R.drawable.garden_dragonfly)
     val catBitmap = ImageBitmap.imageResource(R.drawable.garden_comp_cat)
+    val catAwakeBitmap = ImageBitmap.imageResource(R.drawable.garden_comp_cat_awake)
     val turtleBitmap = ImageBitmap.imageResource(R.drawable.garden_comp_turtle)
     val craneBitmap = ImageBitmap.imageResource(R.drawable.garden_comp_crane)
     val kodamaBitmap = ImageBitmap.imageResource(R.drawable.garden_comp_kodama)
@@ -416,10 +451,24 @@ internal fun JapaneseGardenScene(
     val toriiBitmap = ImageBitmap.imageResource(R.drawable.garden_struct_torii)
     val teahouseBitmap = ImageBitmap.imageResource(R.drawable.garden_struct_teahouse)
     val capsuleBoxBitmap = ImageBitmap.imageResource(R.drawable.garden_capsule_box)
-    val kitsuneBitmap = ImageBitmap.imageResource(R.drawable.garden_comp_kitsune)
+    val kitsuneSprites = KitsuneSprites(
+        walk = listOf(
+            ImageBitmap.imageResource(R.drawable.garden_kitsune_walk_1),
+            ImageBitmap.imageResource(R.drawable.garden_kitsune_walk_2),
+            ImageBitmap.imageResource(R.drawable.garden_kitsune_walk_3),
+            ImageBitmap.imageResource(R.drawable.garden_kitsune_walk_4),
+        ),
+        sit = ImageBitmap.imageResource(R.drawable.garden_kitsune_sit),
+        sleep = ImageBitmap.imageResource(R.drawable.garden_comp_kitsune),
+        jump = ImageBitmap.imageResource(R.drawable.garden_kitsune_jump),
+    )
     val frogBitmap = ImageBitmap.imageResource(R.drawable.garden_prop_frog)
+    val frogJumpBitmap = ImageBitmap.imageResource(R.drawable.garden_prop_frog_jump)
+    val lilyPadBitmap = ImageBitmap.imageResource(R.drawable.garden_prop_lilypad)
     val furinBitmap = ImageBitmap.imageResource(R.drawable.garden_prop_furin)
     val cairnBitmap = ImageBitmap.imageResource(R.drawable.garden_prop_cairn)
+    val sparrowSitBitmap = ImageBitmap.imageResource(R.drawable.garden_sparrow_sit)
+    val sparrowFlyBitmap = ImageBitmap.imageResource(R.drawable.garden_sparrow_fly)
     val plantBitmaps = mapOf(
         R.drawable.garden_plant_1 to ImageBitmap.imageResource(R.drawable.garden_plant_1),
         R.drawable.garden_plant_2 to ImageBitmap.imageResource(R.drawable.garden_plant_2),
@@ -571,16 +620,6 @@ internal fun JapaneseGardenScene(
         }
     }
 
-    var frogHopSeq by remember { mutableStateOf(0) }
-    var frogHopProgress by remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(frogHopSeq) {
-        if (frogHopSeq > 0) {
-            frogHopProgress = 0f
-            repeat(26) { delay(24); frogHopProgress = (it + 1) / 26f }
-            frogHopProgress = 1f
-        }
-    }
-
     var furinSeq by remember { mutableStateOf(0) }
     var furinProgress by remember { mutableFloatStateOf(1f) }
     LaunchedEffect(furinSeq) {
@@ -616,15 +655,68 @@ internal fun JapaneseGardenScene(
         toastSeq++
     }
 
-    val showKitsune = style.companion == GardenCompanion.KITSUNE ||
-        (style.companion == GardenCompanion.NONE && GardenBloom.KITSUNE_SPIRIT in gardenState.blooms)
-    val showFrog = GardenBloom.POND_FROG in gardenState.blooms
-    val showFurin = GardenBloom.FURIN_CHIME in gardenState.blooms
-    val showCairn = GardenBloom.ZEN_CAIRN in gardenState.blooms
+    val visibleBlooms = remember(gardenState.blooms, style.hiddenBlooms) { style.visibleBlooms(gardenState.blooms) }
+    val activeCompanions = remember(style.companion, style.secondaryCompanion, visibleBlooms) {
+        style.activeCompanions(gardenState.blooms)
+    }
+    val showKitsune = GardenCompanion.KITSUNE in activeCompanions
+    val showFrog = GardenBloom.POND_FROG in visibleBlooms
+    val showFurin = GardenBloom.FURIN_CHIME in visibleBlooms
+    val showCairn = GardenBloom.ZEN_CAIRN in visibleBlooms
     val maxStreak = remember(stats) { stats.maxOfOrNull { it.currentStreak } ?: 0 }
 
     // Zero-recomposition 60fps simulation holder updated directly inside Canvas draw phase!
     val sim = remember { LiveGardenSim() }
+
+    // Programmatic Tamagotchi care button triggers (Feed Koi, Pet Companion, Breeze/Chime, Collect Daily Gift!)
+    LaunchedEffect(careActionTrigger) {
+        val action = careActionTrigger?.first ?: return@LaunchedEffect
+        when (action) {
+            GardenCareAction.FEED_KOI -> {
+                val fx = 0.50f
+                val fy = 0.62f
+                feedTarget = TapRipple(fx, fy, System.currentTimeMillis())
+                tapRipple = TapRipple(fx, fy, System.currentTimeMillis())
+                GardenSoundEngine.playWaterSplash(scope)
+                if (showKitsune) sim.kitsune = directKitsuneTo(sim.kitsune, fx, 0.785f)
+                showGardenToast("🐟 ¡Los koi acuden a comer!")
+            }
+            GardenCareAction.PET_COMPANION -> {
+                val pos = when {
+                    showKitsune -> sim.kitsune.xFrac to (sim.kitsune.yFrac - 0.04f)
+                    GardenCompanion.CAT in activeCompanions -> 0.21f to 0.72f
+                    GardenCompanion.TURTLE in activeCompanions -> 0.79f to 0.71f
+                    GardenCompanion.CRANE in activeCompanions -> 0.78f to 0.68f
+                    GardenCompanion.SPIRITS in activeCompanions -> 0.68f to 0.49f
+                    else -> 0.50f to 0.63f
+                }
+                companionReactPos = pos
+                companionReactSeq++
+                GardenSoundEngine.playPetChime(scope)
+                if (showKitsune) {
+                    sim.kitsune = sim.kitsune.copy(behavior = CreatureBehavior.HAPPY, happyTimerSec = 2.0f)
+                }
+                showGardenToast(companionPetMessage(companionDisplayName, maxStreak, allDoneToday))
+            }
+            GardenCareAction.BREEZE_CHIME -> {
+                petalBurstSeq++
+                if (showFurin) furinSeq++
+                if (sim.sparrow.mode == SparrowMode.PERCHED) sim.sparrow = flutterSparrowToNextPerch(sim.sparrow)
+                if (showKitsune && sim.kitsune.behavior == CreatureBehavior.IDLE) {
+                    sim.kitsune = sim.kitsune.copy(behavior = CreatureBehavior.HAPPY, happyTimerSec = 1.15f)
+                }
+                GardenSoundEngine.playFurinChime(scope)
+                showGardenToast("🍃 Brisa serena recorre tu santuario")
+            }
+            GardenCareAction.COLLECT_GIFT -> {
+                companionReactPos = 0.24f to 0.73f
+                companionReactSeq++
+                GardenSoundEngine.playWateringSparkle(scope)
+                if (showKitsune) sim.kitsune = directKitsuneTo(sim.kitsune, 0.26f, 0.78f)
+                showGardenToast("${dailyEvent.emoji} ¡${dailyEvent.title} recogido! +12 vínculo")
+            }
+        }
+    }
 
     // When a plant is watered, the Kitsune trots joyfully over to celebrate beside it!
     LaunchedEffect(wateringHabitId, wateringSeq) {
@@ -664,7 +756,7 @@ internal fun JapaneseGardenScene(
                     Canvas(
                         Modifier
                             .fillMaxSize()
-                            .pointerInput(slots, showCapsuleChest, showKitsune, showFrog, showFurin, style.companion, effectiveSeason) {
+                            .pointerInput(slots, showCapsuleChest, showKitsune, showFrog, showFurin, activeCompanions, effectiveSeason, dailyGiftAvailable, companionDisplayName) {
                                 detectTapGestures(
                                     onDoubleTap = { offset ->
                                         val w = size.width.toFloat().coerceAtLeast(1f)
@@ -676,7 +768,7 @@ internal fun JapaneseGardenScene(
                                         tapRipple = TapRipple(xf, yf, System.currentTimeMillis())
                                         GardenSoundEngine.playWaterSplash(scope)
                                         onCareInteraction?.invoke()
-                                        if (showKitsune) sim.kitsune = directKitsuneTo(sim.kitsune, xf, 0.75f)
+                                        if (showKitsune) sim.kitsune = directKitsuneTo(sim.kitsune, xf, 0.785f)
                                         showGardenToast("🐟 ¡Los koi acuden a comer!")
                                     },
                                     onTap = { offset ->
@@ -685,6 +777,19 @@ internal fun JapaneseGardenScene(
                                         val xf = offset.x / w
                                         val yf = offset.y / h
 
+                                        // 0. Daily Sanctuary Gift tap (glowing golden dewdrop on the left pond shore!)
+                                        if (dailyGiftAvailable && onCollectDailyGift != null &&
+                                            hypot(offset.x - 0.24f * w, offset.y - 0.73f * h) < 34.dp.toPx()
+                                        ) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onCollectDailyGift()
+                                            companionReactPos = 0.24f to 0.73f
+                                            companionReactSeq++
+                                            GardenSoundEngine.playWateringSparkle(scope)
+                                            if (showKitsune) sim.kitsune = directKitsuneTo(sim.kitsune, 0.26f, 0.78f)
+                                            showGardenToast("${dailyEvent.emoji} ¡${dailyEvent.title} recogido! +12 vínculo")
+                                            return@detectTapGestures
+                                        }
                                         // 1. Time Capsule chest tap
                                         if (showCapsuleChest && onOpenCapsules != null &&
                                             hypot(offset.x - 0.65f * w, offset.y - 0.77f * h) < 34.dp.toPx()
@@ -692,13 +797,13 @@ internal fun JapaneseGardenScene(
                                             onOpenCapsules()
                                             return@detectTapGestures
                                         }
-                                        // 2. Pet living Kitsune (tracks its real walking position!) or other companions
+                                        // 2. Pet living Kitsune (tracks its real walking position!) or any active companion
                                         val compPos: Pair<Float, Float>? = when {
                                             showKitsune -> sim.kitsune.xFrac to (sim.kitsune.yFrac - 0.04f)
-                                            style.companion == GardenCompanion.CAT -> 0.15f to 0.73f
-                                            style.companion == GardenCompanion.TURTLE -> 0.82f to 0.74f
-                                            style.companion == GardenCompanion.CRANE -> 0.84f to 0.60f
-                                            style.companion == GardenCompanion.SPIRITS -> 0.18f to 0.46f
+                                            GardenCompanion.CAT in activeCompanions -> 0.21f to 0.72f
+                                            GardenCompanion.TURTLE in activeCompanions -> 0.79f to 0.71f
+                                            GardenCompanion.CRANE in activeCompanions -> 0.78f to 0.66f
+                                            GardenCompanion.SPIRITS in activeCompanions -> 0.68f to 0.49f
                                             else -> null
                                         }
                                         if (compPos != null && hypot(offset.x - compPos.first * w, offset.y - compPos.second * h) < 44.dp.toPx()) {
@@ -710,8 +815,7 @@ internal fun JapaneseGardenScene(
                                             if (showKitsune) {
                                                 sim.kitsune = sim.kitsune.copy(behavior = CreatureBehavior.HAPPY, happyTimerSec = 2.0f)
                                             }
-                                            val cName = if (showKitsune) "Kitsune 🦊" else style.companion.label
-                                            showGardenToast(companionPetMessage(cName, maxStreak, allDoneToday))
+                                            showGardenToast(companionPetMessage(companionDisplayName, maxStreak, allDoneToday))
                                             return@detectTapGestures
                                         }
                                         // 3. Planted habits tap
@@ -731,16 +835,30 @@ internal fun JapaneseGardenScene(
                                             showGardenToast("🎐 Tin-lin~ brisa serena en el jardín")
                                             return@detectTapGestures
                                         }
-                                        // 5. Sakura tree canopy tap -> petal / leaf / snow burst!
+                                        // 5. Sakura tree canopy tap -> petal / leaf / snow burst + Kitsune celebrates!
                                         if (xf < 0.46f && yf < 0.34f) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             petalBurstSeq++
+                                            if (showKitsune && sim.kitsune.behavior == CreatureBehavior.IDLE) {
+                                                sim.kitsune = sim.kitsune.copy(behavior = CreatureBehavior.HAPPY, happyTimerSec = 1.05f)
+                                            }
                                             val burstMsg = when (effectiveSeason) {
                                                 GardenSeason.AUTUMN -> "🍁 Hojas de arce bailan al viento"
                                                 GardenSeason.WINTER -> "❄️ Copos suaves caen del árbol"
                                                 else -> "🌸 Lluvia de pétalos de sakura"
                                             }
                                             showGardenToast(burstMsg)
+                                            return@detectTapGestures
+                                        }
+                                        // 5b. Perched Suzume Sparrow tap -> chirps & flutters to another perch!
+                                        if (sim.sparrow.mode == SparrowMode.PERCHED &&
+                                            hypot(offset.x - sim.sparrow.x * w, offset.y - (sim.sparrow.y - 0.03f) * h) < 38.dp.toPx()
+                                        ) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            sim.sparrow = flutterSparrowToNextPerch(sim.sparrow)
+                                            GardenSoundEngine.playPetChime(scope)
+                                            onCareInteraction?.invoke()
+                                            showGardenToast("🐦 ¡Pío! El gorrión revolotea por el jardín")
                                             return@detectTapGestures
                                         }
                                         // 6. Stone lantern Tōrō toggle
@@ -751,28 +869,29 @@ internal fun JapaneseGardenScene(
                                             showGardenToast(if (!currentlyLit) "🏮 Linterna Tōrō encendida" else "🏮 Linterna apagada")
                                             return@detectTapGestures
                                         }
-                                        // 7. Pond Frog tap -> hop to the other lily pad!
-                                        if (showFrog && hypot(offset.x - sim.frogX * w, offset.y - sim.frogY * h) < 34.dp.toPx()) {
+                                        // 7. Pond Frog tap -> 3-phase crouch + parabolic leap + pad dip + Kitsune watches!
+                                        val activeFrogPad = if (sim.frog.activePadIndex == 0) FROG_PAD_0 else FROG_PAD_1
+                                        if (showFrog && hypot(offset.x - activeFrogPad.first * w, offset.y - activeFrogPad.second * h) < 40.dp.toPx()) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            val nextPad = if (sim.frogPadIndex == 0) 1 else 0
-                                            sim.frogPadIndex = nextPad
-                                            sim.frogFacingRight = nextPad == 1
-                                            sim.frogX = if (nextPad == 0) 0.34f else 0.415f
-                                            sim.frogY = if (nextPad == 0) 0.685f else 0.648f
-                                            sim.frogHopStartSec = sim.lastTimeSec.coerceAtLeast(0f)
-                                            frogHopSeq++
+                                            sim.frog = triggerFrogLeap(sim.frog)
+                                            if (showKitsune && sim.kitsune.behavior == CreatureBehavior.IDLE) {
+                                                sim.kitsune = sim.kitsune.copy(facingRight = activeFrogPad.first >= sim.kitsune.xFrac)
+                                            }
                                             GardenSoundEngine.playWaterSplash(scope)
                                             onCareInteraction?.invoke()
                                             showGardenToast("🐸 ¡Croac! La rana salta de nenúfar")
                                             return@detectTapGestures
                                         }
-                                        // 8. Pond tap -> ripple + curious koi swims toward tap!
+                                        // 8. Pond tap -> ripple + curious koi swim over + Kitsune glances toward splash!
                                         if (yf in 0.48f..0.75f && xf in 0.10f..0.90f) {
                                             tapRipple = TapRipple(xf, yf, System.currentTimeMillis())
+                                            if (showKitsune && sim.kitsune.behavior == CreatureBehavior.IDLE) {
+                                                sim.kitsune = sim.kitsune.copy(facingRight = xf >= sim.kitsune.xFrac)
+                                            }
                                             GardenSoundEngine.playWaterSplash(scope)
-                                        } else if (showKitsune && yf in 0.70f..0.85f && xf in 0.10f..0.90f) {
+                                        } else if (showKitsune && yf in 0.70f..0.86f && xf in 0.10f..0.90f) {
                                             // Tap grassy shore -> call Kitsune right over like a real Tamagotchi!
-                                            sim.kitsune = directKitsuneTo(sim.kitsune, xf, yf + 0.04f)
+                                            sim.kitsune = directKitsuneTo(sim.kitsune, xf, yf + 0.03f)
                                             showGardenToast("🦊 Kitsune trota hacia ahí")
                                         }
                                     },
@@ -784,23 +903,25 @@ internal fun JapaneseGardenScene(
                         val simTimeSec = animTimeSec
                         val dt = if (sim.lastTimeSec < 0f) 0f else (simTimeSec - sim.lastTimeSec).coerceIn(0f, 0.1f)
                         sim.lastTimeSec = simTimeSec
+                        val activeKoiTarget = feedTarget ?: tapRipple
+                        val activeKoiProgress = if (feedTarget != null) feedProgress else rippleProgress
                         if (dt > 0f) {
-                            sim.kitsune = stepKitsuneAgent(sim.kitsune, dt, nightMode, (simTimeSec * 30f).toInt() * 31 + 17)
-                            if (showFrog && simTimeSec >= sim.nextAutoHopSec) {
-                                sim.nextAutoHopSec = simTimeSec + 10.5f + ((simTimeSec.toInt()) % 5)
-                                val nextPad = if (sim.frogPadIndex == 0) 1 else 0
-                                sim.frogPadIndex = nextPad
-                                sim.frogFacingRight = nextPad == 1
-                                sim.frogX = if (nextPad == 0) 0.34f else 0.415f
-                                sim.frogY = if (nextPad == 0) 0.685f else 0.648f
-                                sim.frogHopStartSec = simTimeSec
+                            val rng = (simTimeSec * 30f).toInt() * 31 + 17
+                            sim.kitsune = stepKitsuneAgent(sim.kitsune, dt, nightMode, rng)
+                            if (showFrog) {
+                                sim.frog = stepFrogAgent(sim.frog, dt, rng + 7)
                             }
+                            val koiAttract = if (activeKoiTarget != null && activeKoiProgress < 0.92f) {
+                                activeKoiTarget.xFrac to activeKoiTarget.yFrac
+                            } else null
+                            val effectiveKoiCount = (gardenState.koiCount + if (dailyEvent == DailyGardenEvent.LUCKY_KOI) 1 else 0).coerceAtMost(6)
+                            sim.koi = stepKoiAgents(sim.koi, effectiveKoiCount, dt, koiAttract, rng + 19)
+                            val flowerSpots = slots.map { it.xFrac to it.yFrac }
+                            sim.butterflies = stepButterflies(sim.butterflies, dt, flowerSpots, rng + 41)
+                            sim.dragonfly = stepDragonflyAgent(sim.dragonfly, dt, rng + 67)
+                            sim.sparrow = stepSparrowAgent(sim.sparrow, dt, nightMode, rng + 89)
                         }
                         val windGust = gardenWindGust(simTimeSec)
-                        val liveFrogHop = minOf(
-                            frogHopProgress,
-                            ((simTimeSec - sim.frogHopStartSec) / 0.65f).coerceIn(0f, 1f),
-                        )
 
                         // 1. Hand-painted Studio Ghibli Seasonal Background (center-cropped so fullscreen never stretches!)
                         val bgW = bgBitmap.width.toFloat()
@@ -827,8 +948,8 @@ internal fun JapaneseGardenScene(
                         drawDriftingClouds(simTimeSec, nightMode, sunsetMode)
                         drawDistantSkyBirds(simTimeSec, nightMode)
 
-                        // 2. Sky overlays: Rainbow (or Harmony rainbow!), Summer/Great-mood sunbeams, or Night Stars + Moon
-                        if (style.decor == GardenDecor.RAINBOW || (allDoneToday && !nightMode)) {
+                        // 2. Sky overlays: Rainbow (or Harmony / Daily Rainbow Mist!), Summer/Great-mood sunbeams, or Night Stars + Moon
+                        if (style.decor == GardenDecor.RAINBOW || (allDoneToday && !nightMode) || (dailyEvent == DailyGardenEvent.RAINBOW_MIST && !nightMode)) {
                             drawRainbowArc(nightMode, subtle = style.decor != GardenDecor.RAINBOW)
                         }
                         if ((effectiveSeason == GardenSeason.SUMMER || radiantMood || allDoneToday) && !nightMode && !zenRain) {
@@ -846,7 +967,7 @@ internal fun JapaneseGardenScene(
                         }
 
                         // 4. Stone Lantern (Tōrō) warm candle glow & pond reflection when lit
-                        val lanternLit = lanternManualLit ?: (GardenBloom.GLOWING_LANTERN in gardenState.blooms || nightMode)
+                        val lanternLit = lanternManualLit ?: (GardenBloom.GLOWING_LANTERN in visibleBlooms || nightMode)
                         if (lanternLit) {
                             drawStoneLanternGlow(phase)
                         }
@@ -854,98 +975,130 @@ internal fun JapaneseGardenScene(
                             drawMorningMist(phase)
                         }
 
-                        // 5. Far-shore companion: Kodama Forest Spirits + Fūrin wind chime (moves with wind gust!)
-                        if (style.companion == GardenCompanion.SPIRITS) {
-                            drawKodamaSpirits(kodamaBitmap, phase, nightMode)
+                        // 5. Far-shore companion: Kodama Forest Spirits + Fūrin wind chime + Visiting Suzume Sparrow on bridge/lantern!
+                        if (GardenCompanion.SPIRITS in activeCompanions) {
+                            drawKodamaSpirits(kodamaBitmap, simTimeSec, nightMode)
                         }
                         if (showFurin) {
                             drawFurinSprite(furinBitmap, windGust, furinProgress, surfaceFilter)
                         }
+                        drawSparrowVisitor(sparrowSitBitmap, sparrowFlyBitmap, sim.sparrow, simTimeSec, surfaceFilter)
 
-                        // 6. SUBMERGED Koi Fish swimming underneath the pond surface + curious tap/feed attraction!
-                        val activeKoiTarget = feedTarget ?: tapRipple
-                        val activeKoiProgress = if (feedTarget != null) feedProgress else rippleProgress
+                        // 6. SUBMERGED Articulated 3-Slice S-Curve Koi Fish + smooth food/tap convergence!
                         drawSubmergedKoiInPond(
                             koiBitmaps = koiBitmaps,
-                            koiCount = gardenState.koiCount,
-                            phase = phase,
+                            koiAgents = sim.koi,
+                            simTimeSec = simTimeSec,
                             nightMode = nightMode,
                             sunsetMode = sunsetMode,
                             underwaterFilter = underwaterKoiFilter,
-                            tapRipple = activeKoiTarget,
-                            rippleProgress = activeKoiProgress,
                         )
 
-                        // 7. Water Surface Ripples, Live Shimmer & Koi Bubbles, Floating Autumn Leaves, & Koi Pellets
+                        // 7. Living Water Surface: Bridge Reflection, Currents, Caustics, Shimmer, Bubbles, Floating Petals/Leaves & Pellets
                         drawWaterRipples(phase, tapRipple, rippleProgress, zenRain)
                         drawPondShimmerAndBubbles(simTimeSec, nightMode, sunsetMode)
                         if (effectiveSeason == GardenSeason.AUTUMN) {
                             drawFloatingAutumnLeaves(simTimeSec)
+                        } else if (effectiveSeason != GardenSeason.WINTER && GardenBloom.SAKURA_TREE in visibleBlooms) {
+                            drawFloatingPondPetals(simTimeSec)
                         }
                         feedTarget?.let { ft -> drawKoiFoodPellets(ft.xFrac, ft.yFrac, feedProgress) }
 
-                        // 8. Surface Floating Elements: Lotuses, Autonomous Hopping Frog, Floating Lantern, & Pond Ducklings
-                        drawLotusSprites(lotusPink, lotusGold, gardenState.lotusCount, phase, surfaceFilter)
+                        // 8. Surface Floating Elements: Lotuses, 3-Phase Parabolic Frog on Twin Lily Pads, Lanterns, & Ducklings
+                        val visibleLotusCount = if (GardenBloom.LOTUS_BLOOMS in visibleBlooms) gardenState.lotusCount else 0
+                        drawLotusSprites(lotusPink, lotusGold, visibleLotusCount, phase, surfaceFilter)
                         if (showFrog) {
-                            drawPondFrogSprite(frogBitmap, sim.frogX, sim.frogY, simTimeSec, liveFrogHop, sim.frogFacingRight, surfaceFilter)
+                            drawAnimatedPondFrog(
+                                sitBitmap = frogBitmap,
+                                jumpBitmap = frogJumpBitmap,
+                                lilyPadBitmap = lilyPadBitmap,
+                                state = sim.frog,
+                                simTimeSec = simTimeSec,
+                                colorFilter = surfaceFilter,
+                            )
                         }
-                        if (GardenBloom.FLOATING_LANTERN in gardenState.blooms) {
+                        if (GardenBloom.FLOATING_LANTERN in visibleBlooms || dailyEvent == DailyGardenEvent.LANTERN_FESTIVAL) {
                             drawFloatingLanternSprite(floatingLantern, phase)
                         }
-                        if (style.companion == GardenCompanion.DUCKLINGS) {
-                            drawSwimmingDucklings(duckBitmap, ducklingBitmap, phase, surfaceFilter)
+                        if (GardenCompanion.DUCKLINGS in activeCompanions) {
+                            drawSwimmingDucklings(duckBitmap, ducklingBitmap, simTimeSec, surfaceFilter)
                         }
 
-                        // 9. Shoreline Structures & Living Companions (Shishi-odoshi, Zen Cairn, Cat + Night Zzz, Living Kitsune, Turtle, Crane)
+                        // 9–11. TRUE Y-SORTED DEPTH LAYER: Shoreline Structures, ALL Active Companions, Daily Gift, Chest & Plants
+                        val depthItems = mutableListOf<Pair<Float, () -> Unit>>()
                         if (style.structure == GardenStructure.BAMBOO_FOUNTAIN) {
-                            drawShishiOdoshiFountain(fountainBitmap, phase, surfaceFilter)
+                            depthItems += 0.680f to { drawShishiOdoshiFountain(fountainBitmap, simTimeSec, surfaceFilter) }
                         }
                         if (showCairn) {
-                            drawZenCairnSprite(cairnBitmap, gardenState.cairnStones, surfaceFilter)
+                            depthItems += 0.685f to { drawZenCairnSprite(cairnBitmap, gardenState.cairnStones, surfaceFilter) }
+                        }
+                        if (dailyGiftAvailable) {
+                            depthItems += 0.730f to { drawDailyGardenGift(0.24f, 0.73f, dailyEvent, simTimeSec) }
                         }
                         if (showKitsune) {
-                            drawLivingKitsuneSprite(kitsuneBitmap, sim.kitsune, simTimeSec, nightMode, surfaceFilter)
-                        }
-                        when (style.companion) {
-                            GardenCompanion.CAT -> {
-                                drawSleepingCat(catBitmap, sway, surfaceFilter)
-                                if (nightMode) drawSleepZzz(w * 0.17f, h * 0.67f, simTimeSec, true)
+                            depthItems += sim.kitsune.yFrac to {
+                                drawLivingKitsuneSprite(kitsuneSprites, sim.kitsune, simTimeSec, nightMode, surfaceFilter)
                             }
-                            GardenCompanion.TURTLE -> drawPondTurtle(turtleBitmap, sway, surfaceFilter)
-                            GardenCompanion.CRANE -> drawJapaneseCrane(craneBitmap, sway, surfaceFilter)
-                            else -> {}
                         }
+                        if (GardenCompanion.CAT in activeCompanions) {
+                            depthItems += 0.735f to {
+                                val catAwake = !nightMode && (allDoneToday || companionReactProgress < 1f || ((simTimeSec.toInt() / 10) % 2 == 0))
+                                drawZenCat(
+                                    cat = if (catAwake) catAwakeBitmap else catBitmap,
+                                    isAwake = catAwake,
+                                    simTimeSec = simTimeSec,
+                                    colorFilter = surfaceFilter,
+                                )
+                                if (!catAwake) drawSleepZzz(w * 0.23f, h * 0.675f, simTimeSec, nightMode)
+                            }
+                        }
+                        if (GardenCompanion.TURTLE in activeCompanions) {
+                            depthItems += 0.725f to { drawPondTurtle(turtleBitmap, simTimeSec, surfaceFilter) }
+                        }
+                        if (GardenCompanion.CRANE in activeCompanions) {
+                            depthItems += 0.725f to { drawJapaneseCrane(craneBitmap, simTimeSec, surfaceFilter) }
+                        }
+                        if (showCapsuleChest) {
+                            depthItems += 0.785f to { drawTimeCapsuleChest(capsuleBoxBitmap, readyCapsules > 0, phase, surfaceFilter) }
+                        }
+                        slots.forEach { slot ->
+                            depthItems += slot.yFrac to {
+                                val habit = slot.stats.progress.habit
+                                val chosenSpecies = (habitSpecies[habit.id] ?: HabitPlantSpecies.AUTO)
+                                    .resolve(habit.resolvedRpgAttribute())
+                                val bmpRes = habitSpeciesDrawable(chosenSpecies, slot.plant.stage)
+                                val bmp = plantBitmaps.getValue(bmpRes)
+                                val effectiveFilter = if (chosenSpecies == HabitPlantSpecies.CLASSIC) plantFilter else surfaceFilter
+                                val localWind = gardenWindGust(simTimeSec - slot.xFrac * 0.85f)
+                                val waterBounce = if (habit.id == wateringHabitId && waterAnimProgress < 1f) {
+                                    sin(waterAnimProgress * 3f * PI.toFloat()) * (1f - waterAnimProgress) * 0.09f
+                                } else 0f
+                                drawGhibliPlantedHabit(
+                                    slot = slot,
+                                    bitmap = bmp,
+                                    potStyle = style.pot,
+                                    accentColor = Color(habit.color),
+                                    selected = habit.id == selectedHabitId,
+                                    doneToday = slot.stats.progress.doneToday,
+                                    sway = localWind,
+                                    waterBounce = waterBounce,
+                                    simTimeSec = simTimeSec,
+                                    phase = phase,
+                                    colorFilter = effectiveFilter,
+                                )
+                                if (habit.id == wateringHabitId && waterAnimProgress < 1f) {
+                                    drawWateringShower(slot, waterAnimProgress)
+                                }
+                            }
+                        }
+                        depthItems.sortedBy { it.first }.forEach { it.second.invoke() }
                         if (companionReactProgress < 1f) {
                             drawCompanionReaction(companionReactPos.first, companionReactPos.second - 0.06f, companionReactProgress)
                         }
 
-                        // 10. Time Capsule Keepsake Box nestled beside the stepping stones (glows when ready!)
-                        if (showCapsuleChest) {
-                            drawTimeCapsuleChest(capsuleBoxBitmap, readyCapsules > 0, phase, surfaceFilter)
-                        }
-
-                        // 11. Your Planted Habits on the Foreground Lawn (swaying with unified wind gust!) + Live Watering Shower!
-                        slots.sortedBy { it.yFrac }.forEach { slot ->
-                            val habit = slot.stats.progress.habit
-                            val chosenSpecies = (habitSpecies[habit.id] ?: HabitPlantSpecies.AUTO)
-                                .resolve(habit.resolvedRpgAttribute())
-                            val bmpRes = habitSpeciesDrawable(chosenSpecies, slot.plant.stage)
-                            val bmp = plantBitmaps.getValue(bmpRes)
-                            val effectiveFilter = if (chosenSpecies == HabitPlantSpecies.CLASSIC) plantFilter else surfaceFilter
-                            drawGhibliPlantedHabit(
-                                slot = slot,
-                                bitmap = bmp,
-                                potStyle = style.pot,
-                                selected = habit.id == selectedHabitId,
-                                doneToday = slot.stats.progress.doneToday,
-                                sway = windGust,
-                                phase = phase,
-                                colorFilter = effectiveFilter,
-                            )
-                            if (habit.id == wateringHabitId && waterAnimProgress < 1f) {
-                                drawWateringShower(slot, waterAnimProgress)
-                            }
-                        }
+                        // 11b. Swaying Foreground Watercolor Grass Blades + Komorebi Dappled Sunbeams!
+                        drawForegroundSwayingGrass(simTimeSec, effectiveSeason, nightMode, sunsetMode)
+                        drawKomorebiSunbeams(simTimeSec, windGust, nightMode, sunsetMode, zenRain)
 
                         // 12. Seasonal Particles + Interactive Sakura Burst + Winter Parallax Snow/Frost + Zen Rain / Vacation Mist
                         if (petalBurstProgress < 1f) {
@@ -957,7 +1110,7 @@ internal fun JapaneseGardenScene(
                             drawSeasonalParticles(
                                 season = effectiveSeason,
                                 richness = gardenState.sakuraRichness,
-                                bloomed = GardenBloom.SAKURA_TREE in gardenState.blooms,
+                                bloomed = GardenBloom.SAKURA_TREE in visibleBlooms,
                                 phase = phase,
                             )
                             if (effectiveSeason == GardenSeason.WINTER) {
@@ -968,14 +1121,17 @@ internal fun JapaneseGardenScene(
                             drawVacationMist(phase)
                         }
 
-                        // 13. Living Atmosphere: Butterflies, Turquoise Dragonfly, Fireflies (extra on Full Moon!), Sparkles
-                        if (GardenBloom.GARDEN_BUTTERFLIES in gardenState.blooms && effectiveSeason != GardenSeason.WINTER && !zenRain) {
-                            drawRealisticButterflies(butterflyBitmap, phase, surfaceFilter)
+                        // 13. Living Atmosphere: Lively Butterflies, Rare Blue Morpho Visitor, Hover-Dart Dragonfly, Fireflies, Sparkles
+                        if (GardenBloom.GARDEN_BUTTERFLIES in visibleBlooms && effectiveSeason != GardenSeason.WINTER && !zenRain) {
+                            drawRealisticButterflies(butterflyBitmap, butterflyFlapBitmap, sim.butterflies, surfaceFilter)
                         }
-                        if ((effectiveSeason == GardenSeason.SUMMER || GardenBloom.LOTUS_BLOOMS in gardenState.blooms) &&
+                        if (dailyEvent == DailyGardenEvent.BLUE_MORPHO && effectiveSeason != GardenSeason.WINTER && !zenRain) {
+                            drawRareBlueMorphoButterfly(butterflyBitmap, butterflyFlapBitmap, simTimeSec)
+                        }
+                        if ((effectiveSeason == GardenSeason.SUMMER || GardenBloom.LOTUS_BLOOMS in visibleBlooms) &&
                             effectiveSeason != GardenSeason.WINTER && !zenRain
                         ) {
-                            drawDragonfly(dragonflyBitmap, phase, surfaceFilter)
+                            drawDragonfly(dragonflyBitmap, sim.dragonfly, simTimeSec, surfaceFilter)
                         }
                         if (style.decor == GardenDecor.FIREFLIES || allDoneToday || (nightMode && (lunarPhase.isFullMoon || gardenState.unlockedBadges >= 3))) {
                             drawFireflies(phase)
@@ -1273,7 +1429,7 @@ private fun DrawScope.drawTeaHouse(teahouse: ImageBitmap, warmWindow: Boolean, p
     }
 }
 
-private fun DrawScope.drawShishiOdoshiFountain(fountain: ImageBitmap, phase: Float, colorFilter: ColorFilter?) {
+private fun DrawScope.drawShishiOdoshiFountain(fountain: ImageBitmap, simTimeSec: Float, colorFilter: ColorFilter?) {
     val w = size.width
     val h = size.height
     val cx = w * 0.86f
@@ -1281,35 +1437,53 @@ private fun DrawScope.drawShishiOdoshiFountain(fountain: ImageBitmap, phase: Flo
     val drawW = (w * 0.135f).roundToInt().coerceAtLeast(34)
     val drawH = (drawW * fountain.height.toFloat() / fountain.width.toFloat()).roundToInt().coerceAtLeast(34)
 
+    // Authentic 6.2s shishi-odoshi cycle: slowly fills (0..0.72) -> tips forward & pours (0.72..0.85) -> clacks back!
+    val cycle = (simTimeSec % 6.2f) / 6.2f
+    val rockDeg = when {
+        cycle < 0.72f -> -2.5f * (cycle / 0.72f)
+        cycle < 0.84f -> {
+            val t = (cycle - 0.72f) / 0.12f
+            -2.5f - sin(t * PI.toFloat()) * 11.5f
+        }
+        else -> {
+            val t = (cycle - 0.84f) / 0.16f
+            sin(t * 2f * PI.toFloat()) * (1f - t) * 2.8f
+        }
+    }
+
     drawOval(
         Color(0xFF152014).copy(alpha = 0.26f),
         Offset(cx - drawW * 0.44f, baseY - drawH * 0.12f),
         Size(drawW * 0.88f, drawH * 0.22f),
     )
-    drawImage(
-        image = fountain,
-        dstOffset = IntOffset((cx - drawW / 2f).roundToInt(), (baseY - drawH).roundToInt()),
-        dstSize = IntSize(drawW, drawH),
-        colorFilter = colorFilter,
-    )
-    // Animated glistening splash droplets & ripple where the bamboo spout pours
+    rotate(rockDeg, pivot = Offset(cx, baseY - drawH * 0.35f)) {
+        drawImage(
+            image = fountain,
+            dstOffset = IntOffset((cx - drawW / 2f).roundToInt(), (baseY - drawH).roundToInt()),
+            dstSize = IntSize(drawW, drawH),
+            colorFilter = colorFilter,
+        )
+    }
+    // Animated glistening splash droplets & big pour burst when tipping!
     val splashX = cx - drawW * 0.34f
     val splashY = baseY - drawH * 0.28f
-    val t = (phase * 10f) % 1f
+    val pouring = cycle in 0.72f..0.92f
+    val t = (simTimeSec * (if (pouring) 2.6f else 1.2f)) % 1f
+    val splashScale = if (pouring) 1.55f else 1f
     drawOval(
-        Color.White.copy(alpha = (1f - t) * 0.65f),
-        Offset(splashX - (3f + t * 8f).dp.toPx(), splashY - (1.5f + t * 3.5f).dp.toPx()),
-        Size((6f + t * 16f).dp.toPx(), (3f + t * 7f).dp.toPx()),
-        style = Stroke(1.1.dp.toPx()),
+        Color.White.copy(alpha = (1f - t) * (if (pouring) 0.82f else 0.55f)),
+        Offset(splashX - (3f + t * 9f * splashScale).dp.toPx(), splashY - (1.5f + t * 3.8f * splashScale).dp.toPx()),
+        Size((6f + t * 18f * splashScale).dp.toPx(), (3f + t * 7.6f * splashScale).dp.toPx()),
+        style = Stroke((if (pouring) 1.5f else 1.0f).dp.toPx()),
     )
     drawCircle(
-        Color(0xFFE0F7FA).copy(alpha = 0.8f),
-        1.5.dp.toPx(),
-        Offset(splashX - t * 3.dp.toPx(), splashY - sin(t * PI).toFloat() * 5.dp.toPx()),
+        Color(0xFFE0F7FA).copy(alpha = 0.85f),
+        (if (pouring) 2.2f else 1.4f).dp.toPx(),
+        Offset(splashX - t * 4.dp.toPx(), splashY - sin(t * PI).toFloat() * (if (pouring) 8f else 4.5f).dp.toPx()),
     )
 }
 
-private fun DrawScope.drawJapaneseCrane(crane: ImageBitmap, sway: Float, colorFilter: ColorFilter?) {
+private fun DrawScope.drawJapaneseCrane(crane: ImageBitmap, simTimeSec: Float, colorFilter: ColorFilter?) {
     val w = size.width
     val h = size.height
     val cx = w * 0.78f
@@ -1317,37 +1491,52 @@ private fun DrawScope.drawJapaneseCrane(crane: ImageBitmap, sway: Float, colorFi
     val drawW = (w * 0.115f).roundToInt().coerceAtLeast(30)
     val drawH = (drawW * crane.height.toFloat() / crane.width.toFloat()).roundToInt().coerceAtLeast(42)
 
+    // Dignified slow pond-peering dip every ~7.5s + calm breathing
+    val cycle = (simTimeSec % 7.5f) / 7.5f
+    val peerDip = if (cycle in 0.68f..0.94f) {
+        val p = (cycle - 0.68f) / 0.26f
+        -sin(p * PI.toFloat()) * 8.5f
+    } else 0f
+    val breathe = 1f + sin(simTimeSec * 1.9f) * 0.014f
+
     drawOval(
         Color(0xFF152014).copy(alpha = 0.26f),
         Offset(cx - drawW * 0.36f, baseY - drawH * 0.06f),
         Size(drawW * 0.72f, drawH * 0.12f),
     )
-    rotate(sway * 1.4f, pivot = Offset(cx, baseY)) {
-        drawImage(
-            image = crane,
-            dstOffset = IntOffset((cx - drawW / 2f).roundToInt(), (baseY - drawH).roundToInt()),
-            dstSize = IntSize(drawW, drawH),
-            colorFilter = colorFilter,
-        )
+    scale(scaleX = 1f, scaleY = breathe, pivot = Offset(cx, baseY)) {
+        rotate(peerDip + sin(simTimeSec * 0.8f) * 1.0f, pivot = Offset(cx, baseY)) {
+            drawImage(
+                image = crane,
+                dstOffset = IntOffset((cx - drawW / 2f).roundToInt(), (baseY - drawH).roundToInt()),
+                dstSize = IntSize(drawW, drawH),
+                colorFilter = colorFilter,
+            )
+        }
     }
 }
 
-private fun DrawScope.drawDragonfly(dragonfly: ImageBitmap, phase: Float, colorFilter: ColorFilter?) {
+private fun DrawScope.drawDragonfly(
+    dragonfly: ImageBitmap,
+    state: LiveDragonflyState,
+    simTimeSec: Float,
+    colorFilter: ColorFilter?,
+) {
     val w = size.width
     val h = size.height
-    val t = phase * 3.0 * PI
-    val x = w * 0.44f + cos(t).toFloat() * 44.dp.toPx()
-    val y = h * 0.56f + sin(t * 2.0).toFloat() * 11.dp.toPx()
-    val nextX = w * 0.44f + cos(t + 0.08).toFloat() * 44.dp.toPx()
-    val nextY = h * 0.56f + sin((t + 0.08) * 2.0).toFloat() * 11.dp.toPx()
-    val heading = (atan2(nextY - y, nextX - x) * 180.0 / PI).toFloat() + 90f
-    val buzz = 0.75f + 0.25f * sin(phase * 80.0 * PI).toFloat()
+    val hovering = state.dartProgress >= 1f
+    // Subtle hovering micro-bob in midair vs crisp forward dart!
+    val hoverBobX = if (hovering) sin(simTimeSec * 4.2f) * 2.2.dp.toPx() else 0f
+    val hoverBobY = if (hovering) cos(simTimeSec * 5.8f) * 2.8.dp.toPx() else 0f
+    val x = w * state.x + hoverBobX
+    val y = h * state.y + hoverBobY
+    val wingBuzz = 0.72f + 0.28f * sin(simTimeSec * 62f)
     val drawW = (w * 0.058f).roundToInt().coerceAtLeast(16)
     val drawH = (drawW * dragonfly.height.toFloat() / dragonfly.width.toFloat()).roundToInt().coerceAtLeast(12)
 
     translate(x, y) {
-        rotate(heading, Offset.Zero) {
-            scale(scaleX = buzz, scaleY = 1f, pivot = Offset.Zero) {
+        rotate(state.headingDeg, Offset.Zero) {
+            scale(scaleX = wingBuzz, scaleY = 1f, pivot = Offset.Zero) {
                 drawImage(
                     image = dragonfly,
                     dstOffset = IntOffset(-drawW / 2, -drawH / 2),
@@ -1559,20 +1748,14 @@ private fun DrawScope.drawStoneLanternGlow(phase: Float) {
 
 private fun DrawScope.drawSubmergedKoiInPond(
     koiBitmaps: List<ImageBitmap>,
-    koiCount: Int,
-    phase: Float,
+    koiAgents: List<LiveKoiAgent>,
+    simTimeSec: Float,
     nightMode: Boolean,
     sunsetMode: Boolean,
     underwaterFilter: ColorFilter,
-    tapRipple: TapRipple?,
-    rippleProgress: Float,
 ) {
     val w = size.width
     val h = size.height
-    val cx = w * 0.49f
-    val cy = h * 0.635f
-    val rx = w * 0.22f
-    val ry = h * 0.056f
 
     val waterGlaze = when {
         nightMode -> Color(0xFF28557A)
@@ -1580,37 +1763,37 @@ private fun DrawScope.drawSubmergedKoiInPond(
         else -> Color(0xFF72C5C4)
     }
 
-    // Subtle curious pull toward recent pond tap for koi #0!
-    val attractStrength = if (tapRipple != null && rippleProgress < 1f) sin(rippleProgress * PI).toFloat() * 0.45f else 0f
-
-    for (i in 0 until koiCount) {
+    koiAgents.forEachIndexed { i, koi ->
         val bmp = koiBitmaps[i % koiBitmaps.size]
-        val dir = if (i % 2 == 0) 1.0 else -1.0
-        val angle = (phase * 2.0 * PI * dir) + i * 1.65
-        val nextAngle = angle + 0.04 * dir
-        val loopRx = rx * (0.94f - i * 0.11f)
-        val loopRy = ry * (0.86f + (i % 2) * 0.14f)
+        val kx = koi.x * w
+        val ky = koi.y * h
+        val headingDeg = (koi.headingRad * 180.0 / PI).toFloat()
 
-        var kx = cx + cos(angle).toFloat() * loopRx
-        var ky = cy + sin(2.0 * angle).toFloat() * loopRy * 0.60f + (if (i % 2 == 0) -ry * 0.12f else ry * 0.15f)
-        var nx = cx + cos(nextAngle).toFloat() * loopRx
-        var ny = cy + sin(2.0 * nextAngle).toFloat() * loopRy * 0.60f + (if (i % 2 == 0) -ry * 0.12f else ry * 0.15f)
-        if (i == 0 && tapRipple != null && attractStrength > 0f) {
-            val tx = (tapRipple.xFrac * w).coerceIn(cx - rx, cx + rx)
-            val ty = (tapRipple.yFrac * h).coerceIn(cy - ry, cy + ry)
-            kx += (tx - kx) * attractStrength
-            ky += (ty - ky) * attractStrength
-            nx += (tx - nx) * (attractStrength * 0.9f)
-            ny += (ty - ny) * (attractStrength * 0.9f)
-        }
-        val heading = (atan2(ny - ky, nx - kx) * 180.0 / PI).toFloat()
-        val wiggle = sin(phase * 22.0 * PI + i * 2.1).toFloat() * 5.0f
+        val koiW = (w * (0.092f - i * 0.005f)).roundToInt().coerceAtLeast(24)
+        val koiH = (koiW * bmp.height.toFloat() / bmp.width.toFloat()).roundToInt().coerceAtLeast(13)
+        // Articulated 3-slice S-curve koi! Head points along heading, mid-body & flowing tail curve into turns & kicks!
+        val kickWave = sin(koi.swimPhase) * (if (koi.isKicking) 15.5f else 6.5f)
+        val turnCurve = (-koi.turnBend * 10.5f).coerceIn(-22f, 22f)
+        val headYaw = sin(koi.swimPhase - 0.9f) * (if (koi.isKicking) 3.2f else 1.4f)
+        val midBend = (kickWave * 0.45f + turnCurve * 0.55f).coerceIn(-24f, 24f)
+        val tailBend = (kickWave * 1.15f + turnCurve * 1.15f).coerceIn(-36f, 36f)
 
-        val koiW = (w * (0.088f - i * 0.005f)).roundToInt().coerceAtLeast(22)
-        val koiH = (koiW * bmp.height.toFloat() / bmp.width.toFloat()).roundToInt().coerceAtLeast(12)
+        val srcW = bmp.width
+        val srcH = bmp.height
+        val sTailW = (srcW * 0.36f).roundToInt().coerceAtLeast(1)
+        val sMidX = (srcW * 0.28f).roundToInt()
+        val sMidW = (srcW * 0.36f).roundToInt().coerceAtLeast(1)
+        val sHeadX = (srcW * 0.56f).roundToInt()
+        val sHeadW = (srcW - sHeadX).coerceAtLeast(1)
+
+        val dTailW = (koiW * 0.36f).roundToInt().coerceAtLeast(4)
+        val dMidX = (-koiW / 2f + koiW * 0.28f).roundToInt()
+        val dMidW = (koiW * 0.36f).roundToInt().coerceAtLeast(4)
+        val dHeadX = (-koiW / 2f + koiW * 0.56f).roundToInt()
+        val dHeadW = (koiW / 2 - dHeadX).coerceAtLeast(4)
 
         translate(kx + 2.dp.toPx(), ky + 4.dp.toPx()) {
-            rotate(heading + wiggle * 0.4f, Offset.Zero) {
+            rotate(headingDeg + midBend * 0.35f, Offset.Zero) {
                 drawOval(
                     Color(0xFF0A242D).copy(alpha = 0.20f),
                     Offset(-koiW * 0.42f, -koiH * 0.26f),
@@ -1619,20 +1802,47 @@ private fun DrawScope.drawSubmergedKoiInPond(
             }
         }
         translate(kx, ky) {
-            rotate(heading + wiggle, Offset.Zero) {
+            rotate(headingDeg + headYaw, Offset.Zero) {
+                // 1. Tail fin slice (articulated around waist joint with natural S-curve lag!)
+                rotate(tailBend, pivot = Offset(-koiW * 0.16f, 0f)) {
+                    drawImage(
+                        image = bmp,
+                        srcOffset = IntOffset(0, 0),
+                        srcSize = IntSize(sTailW, srcH),
+                        dstOffset = IntOffset(-koiW / 2, -koiH / 2),
+                        dstSize = IntSize(dTailW, koiH),
+                        alpha = 0.66f,
+                        colorFilter = underwaterFilter,
+                    )
+                }
+                // 2. Mid-body slice (articulated around neck joint!)
+                rotate(midBend, pivot = Offset(koiW * 0.08f, 0f)) {
+                    drawImage(
+                        image = bmp,
+                        srcOffset = IntOffset(sMidX, 0),
+                        srcSize = IntSize(sMidW, srcH),
+                        dstOffset = IntOffset(dMidX, -koiH / 2),
+                        dstSize = IntSize(dMidW, koiH),
+                        alpha = 0.68f,
+                        colorFilter = underwaterFilter,
+                    )
+                }
+                // 3. Head slice (steers cleanly along swimming vector!)
                 drawImage(
                     image = bmp,
-                    dstOffset = IntOffset(-koiW / 2, -koiH / 2),
-                    dstSize = IntSize(koiW, koiH),
-                    alpha = 0.64f,
+                    srcOffset = IntOffset(sHeadX, 0),
+                    srcSize = IntSize(sHeadW, srcH),
+                    dstOffset = IntOffset(dHeadX, -koiH / 2),
+                    dstSize = IntSize(dHeadW, koiH),
+                    alpha = 0.68f,
                     colorFilter = underwaterFilter,
                 )
             }
         }
         drawOval(
             Brush.radialGradient(
-                0f to waterGlaze.copy(alpha = 0.30f),
-                0.7f to waterGlaze.copy(alpha = 0.14f),
+                0f to waterGlaze.copy(alpha = 0.28f),
+                0.7f to waterGlaze.copy(alpha = 0.13f),
                 1f to Color.Transparent,
                 center = Offset(kx, ky),
                 radius = koiW * 0.62f,
@@ -1640,25 +1850,30 @@ private fun DrawScope.drawSubmergedKoiInPond(
             topLeft = Offset(kx - koiW * 0.62f, ky - koiH * 0.55f),
             size = Size(koiW * 1.24f, koiH * 1.10f),
         )
-        val glintAlpha = 0.18f + 0.16f * ((sin(phase * 10.0 * PI + i * 1.7).toFloat() + 1f) / 2f)
+        val glintAlpha = 0.16f + 0.16f * ((sin(simTimeSec * 2.8f + i * 1.7f) + 1f) / 2f)
         drawLine(
             color = Color.White.copy(alpha = glintAlpha),
-            start = Offset(kx - koiW * 0.38f, ky - koiH * 0.12f),
-            end = Offset(kx + koiW * 0.32f, ky - koiH * 0.12f),
+            start = Offset(kx - koiW * 0.36f, ky - koiH * 0.12f),
+            end = Offset(kx + koiW * 0.30f, ky - koiH * 0.12f),
             strokeWidth = 1.1.dp.toPx(),
             cap = StrokeCap.Round,
         )
-        val tailRad = (heading + 180f) * PI / 180.0
-        val wakeX = kx + cos(tailRad).toFloat() * koiW * 0.48f
-        val wakeY = ky + sin(tailRad).toFloat() * koiW * 0.26f
-        val wakeR = 4.dp.toPx() + ((phase * 6f + i * 0.31f) % 1f) * 8.dp.toPx()
-        val wakeAlpha = (1f - ((phase * 6f + i * 0.31f) % 1f)) * 0.24f
-        drawOval(
-            Color.White.copy(alpha = wakeAlpha),
-            Offset(wakeX - wakeR, wakeY - wakeR * 0.42f),
-            Size(wakeR * 2f, wakeR * 0.84f),
-            style = Stroke(1.dp.toPx()),
-        )
+        // Two staggered water wake rings trailing naturally behind each koi's tail!
+        val tailRad = koi.headingRad + PI
+        for (ring in 0..1) {
+            val wt = ((simTimeSec * 0.85f + i * 0.29f + ring * 0.5f) % 1f)
+            val distBack = koiW * (0.46f + wt * 0.42f)
+            val wakeX = kx + cos(tailRad).toFloat() * distBack
+            val wakeY = ky + sin(tailRad).toFloat() * distBack * 0.48f
+            val wakeR = (3.5f + wt * 7.5f).dp.toPx()
+            val wakeAlpha = (1f - wt) * (if (koi.isKicking) 0.28f else 0.16f)
+            drawOval(
+                Color.White.copy(alpha = wakeAlpha),
+                Offset(wakeX - wakeR, wakeY - wakeR * 0.42f),
+                Size(wakeR * 2f, wakeR * 0.84f),
+                style = Stroke(1.dp.toPx()),
+            )
+        }
     }
 }
 
@@ -1781,35 +1996,70 @@ private fun DrawScope.drawFloatingLanternSprite(lantern: ImageBitmap, phase: Flo
 private fun DrawScope.drawSwimmingDucklings(
     duck: ImageBitmap,
     duckling: ImageBitmap,
-    phase: Float,
+    simTimeSec: Float,
     colorFilter: ColorFilter?,
 ) {
     val w = size.width
     val h = size.height
-    val angle = phase * 2.0 * PI
+    val baseAngle = simTimeSec * 0.32
     val cx = w * 0.48f
     val cy = h * 0.605f
     val rx = w * 0.19f
     val ry = h * 0.032f
 
-    listOf(Triple(duck, 0.0, 0.088f), Triple(duckling, -0.30, 0.048f), Triple(duckling, -0.52, 0.044f)).forEachIndexed { idx, (bmp, lag, sizeW) ->
-        val a = angle + lag
+    listOf(Triple(duck, 0.0, 0.088f), Triple(duckling, -0.32, 0.048f), Triple(duckling, -0.56, 0.044f)).forEachIndexed { idx, (bmp, lag, sizeW) ->
+        // Subtle elastic catch-up lag on the ducklings so they bob playfully behind mother duck!
+        val catchUp = if (idx > 0) sin(simTimeSec * 2.4 + idx) * 0.045 else 0.0
+        val a = baseAngle + lag + catchUp
         val x = cx + cos(a).toFloat() * rx
-        val y = cy + sin(a).toFloat() * ry + sin(phase * 16.0 * PI + idx).toFloat() * 1.dp.toPx()
+        val y = cy + sin(a).toFloat() * ry + sin(simTimeSec * 4.8 + idx * 1.4).toFloat() * 1.3.dp.toPx()
         val movingRight = -sin(a) > 0
+        val paddleRock = sin(simTimeSec * 4.8 + idx * 1.4).toFloat() * 3.2f
         val drawW = (w * sizeW).roundToInt().coerceAtLeast(16)
         val drawH = (drawW * bmp.height.toFloat() / bmp.width.toFloat()).roundToInt().coerceAtLeast(14)
 
+        val rPulse = ((simTimeSec * 0.9f + idx * 0.33f) % 1f)
         drawOval(
-            Color.White.copy(alpha = 0.38f),
-            Offset(x - drawW * 0.52f, y + drawH * 0.18f),
-            Size(drawW * 1.04f, drawH * 0.28f),
+            Color.White.copy(alpha = (1f - rPulse) * 0.44f),
+            Offset(x - drawW * (0.48f + rPulse * 0.35f), y + drawH * 0.16f),
+            Size(drawW * (0.96f + rPulse * 0.70f), drawH * (0.24f + rPulse * 0.14f)),
             style = Stroke(1.1.dp.toPx()),
         )
         translate(x, y) {
             scale(scaleX = if (movingRight) -1f else 1f, scaleY = 1f, pivot = Offset.Zero) {
+                rotate(paddleRock, Offset.Zero) {
+                    drawImage(
+                        image = bmp,
+                        dstOffset = IntOffset(-drawW / 2, -drawH / 2),
+                        dstSize = IntSize(drawW, drawH),
+                        colorFilter = colorFilter,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawZenCat(cat: ImageBitmap, isAwake: Boolean, simTimeSec: Float, colorFilter: ColorFilter?) {
+    val w = size.width
+    val h = size.height
+    val cx = w * 0.21f
+    val cy = h * (if (isAwake) 0.708f else 0.725f)
+    val drawW = (w * (if (isAwake) 0.102f else 0.115f)).roundToInt().coerceAtLeast(28)
+    val drawH = (drawW * cat.height.toFloat() / cat.width.toFloat()).roundToInt().coerceAtLeast(20)
+    val breathe = 1f + sin(simTimeSec * (if (isAwake) 2.2f else 1.7f)) * (if (isAwake) 0.015f else 0.026f)
+    val curiousTilt = if (isAwake) sin(simTimeSec * 0.85f) * 1.8f else 0f
+
+    drawOval(
+        Color(0xFF152014).copy(alpha = 0.28f),
+        Offset(cx - drawW * 0.44f, cy + drawH * (if (isAwake) 0.34f else 0.16f)),
+        Size(drawW * 0.88f, drawH * 0.24f),
+    )
+    translate(cx, cy) {
+        scale(scaleX = 1f, scaleY = breathe, pivot = Offset(0f, drawH * 0.38f)) {
+            rotate(curiousTilt, pivot = Offset(0f, drawH * 0.35f)) {
                 drawImage(
-                    image = bmp,
+                    image = cat,
                     dstOffset = IntOffset(-drawW / 2, -drawH / 2),
                     dstSize = IntSize(drawW, drawH),
                     colorFilter = colorFilter,
@@ -1819,24 +2069,31 @@ private fun DrawScope.drawSwimmingDucklings(
     }
 }
 
-private fun DrawScope.drawSleepingCat(cat: ImageBitmap, sway: Float, colorFilter: ColorFilter?) {
+private fun DrawScope.drawPondTurtle(turtle: ImageBitmap, simTimeSec: Float, colorFilter: ColorFilter?) {
     val w = size.width
     val h = size.height
-    val cx = w * 0.21f
-    val cy = h * 0.725f
-    val drawW = (w * 0.115f).roundToInt().coerceAtLeast(30)
-    val drawH = (drawW * cat.height.toFloat() / cat.width.toFloat()).roundToInt().coerceAtLeast(20)
-    val breathe = 1f + sway * 0.022f
+    val cx = w * 0.79f
+    val cy = h * 0.715f
+    val drawW = (w * 0.105f).roundToInt().coerceAtLeast(28)
+    val drawH = (drawW * turtle.height.toFloat() / turtle.width.toFloat()).roundToInt().coerceAtLeast(18)
+    val sunStretch = 1f + sin(simTimeSec * 1.1f) * 0.022f
 
+    val wt = (simTimeSec * 0.35f) % 1f
     drawOval(
-        Color(0xFF152014).copy(alpha = 0.30f),
-        Offset(cx - drawW * 0.46f, cy + drawH * 0.16f),
-        Size(drawW * 0.92f, drawH * 0.30f),
+        Color.White.copy(alpha = (1f - wt) * 0.24f),
+        Offset(cx - drawW * (0.48f + wt * 0.32f), cy + drawH * 0.18f),
+        Size(drawW * (0.96f + wt * 0.64f), drawH * 0.34f),
+        style = Stroke(1.dp.toPx()),
     )
-    translate(cx, cy) {
-        scale(scaleX = 1f, scaleY = breathe, pivot = Offset(0f, drawH * 0.35f)) {
+    drawOval(
+        Color(0xFF152014).copy(alpha = 0.28f),
+        Offset(cx - drawW * 0.44f, cy + drawH * 0.18f),
+        Size(drawW * 0.88f, drawH * 0.28f),
+    )
+    translate(cx, cy + sin(simTimeSec * 1.6f) * 0.6.dp.toPx()) {
+        scale(scaleX = sunStretch, scaleY = 1f, pivot = Offset.Zero) {
             drawImage(
-                image = cat,
+                image = turtle,
                 dstOffset = IntOffset(-drawW / 2, -drawH / 2),
                 dstSize = IntSize(drawW, drawH),
                 colorFilter = colorFilter,
@@ -1845,30 +2102,7 @@ private fun DrawScope.drawSleepingCat(cat: ImageBitmap, sway: Float, colorFilter
     }
 }
 
-private fun DrawScope.drawPondTurtle(turtle: ImageBitmap, sway: Float, colorFilter: ColorFilter?) {
-    val w = size.width
-    val h = size.height
-    val cx = w * 0.79f
-    val cy = h * 0.715f
-    val drawW = (w * 0.105f).roundToInt().coerceAtLeast(28)
-    val drawH = (drawW * turtle.height.toFloat() / turtle.width.toFloat()).roundToInt().coerceAtLeast(18)
-
-    drawOval(
-        Color(0xFF152014).copy(alpha = 0.28f),
-        Offset(cx - drawW * 0.44f, cy + drawH * 0.18f),
-        Size(drawW * 0.88f, drawH * 0.28f),
-    )
-    translate(cx, cy + sway * 0.5.dp.toPx()) {
-        drawImage(
-            image = turtle,
-            dstOffset = IntOffset(-drawW / 2, -drawH / 2),
-            dstSize = IntSize(drawW, drawH),
-            colorFilter = colorFilter,
-        )
-    }
-}
-
-private fun DrawScope.drawKodamaSpirits(kodama: ImageBitmap, phase: Float, nightMode: Boolean) {
+private fun DrawScope.drawKodamaSpirits(kodama: ImageBitmap, simTimeSec: Float, nightMode: Boolean) {
     val w = size.width
     val h = size.height
     listOf(Triple(0.675f, 0.495f, 0.056f), Triple(0.875f, 0.555f, 0.048f)).forEachIndexed { idx, (kx, ky, sizeW) ->
@@ -1876,7 +2110,14 @@ private fun DrawScope.drawKodamaSpirits(kodama: ImageBitmap, phase: Float, night
         val cy = h * ky
         val drawW = (w * sizeW).roundToInt().coerceAtLeast(16)
         val drawH = (drawW * kodama.height.toFloat() / kodama.width.toFloat()).roundToInt().coerceAtLeast(24)
-        val tilt = sin(phase * 8.0 * PI + idx * 2.3).toFloat() * 9f
+        // Iconic Princess Mononoke Kodama head-rattle burst every ~6.5s, then serene stillness!
+        val cycle = ((simTimeSec + idx * 3.1f) % 6.5f) / 6.5f
+        val tilt = if (cycle in 0.78f..0.88f) {
+            val r = (cycle - 0.78f) / 0.10f
+            sin(r * 6f * PI.toFloat()) * (1f - r * 0.3f) * 16f
+        } else {
+            sin(simTimeSec * 0.9f + idx * 2.1f) * 2.2f
+        }
         val glow = if (nightMode) 0.50f else 0.26f
 
         drawCircle(
@@ -1906,9 +2147,12 @@ private fun DrawScope.drawGhibliPlantedHabit(
     slot: PlantSlot,
     bitmap: ImageBitmap,
     potStyle: PotStyle,
+    accentColor: Color,
     selected: Boolean,
     doneToday: Boolean,
     sway: Float,
+    waterBounce: Float = 0f,
+    simTimeSec: Float = 0f,
     phase: Float,
     colorFilter: ColorFilter?,
 ) {
@@ -1916,10 +2160,28 @@ private fun DrawScope.drawGhibliPlantedHabit(
     val h = size.height
     val cx = slot.xFrac * w
     val baseY = slot.yFrac * h
-    val targetH = h * slot.sizeFrac * plantStageScale(slot.plant.stage)
+    val stage = slot.plant.stage
+    val targetH = h * slot.sizeFrac * plantStageScale(stage)
     val aspect = bitmap.width.toFloat() / bitmap.height.toFloat().coerceAtLeast(1f)
     val drawH = targetH.roundToInt().coerceAtLeast(28)
     val drawW = (targetH * aspect).roundToInt().coerceAtLeast(28)
+
+    // Master-tier visual auras (Level 13 GOLDEN warm radiance / Level 14 STARRY celestial halo!)
+    if (stage >= PlantStage.GOLDEN) {
+        val auraPulse = 0.76f + 0.24f * sin(simTimeSec * 2.2f + slot.xFrac * 5f)
+        val auraColor = if (stage == PlantStage.STARRY) Color(0xFFD8C2FF) else Color(0xFFFFE57F)
+        drawCircle(
+            Brush.radialGradient(
+                0f to auraColor.copy(alpha = 0.34f * auraPulse),
+                0.6f to auraColor.copy(alpha = 0.12f * auraPulse),
+                1f to Color.Transparent,
+                center = Offset(cx, baseY - drawH * 0.50f),
+                radius = drawW * 0.78f,
+            ),
+            radius = drawW * 0.78f,
+            center = Offset(cx, baseY - drawH * 0.50f),
+        )
+    }
 
     drawOval(
         Brush.radialGradient(
@@ -1958,26 +2220,63 @@ private fun DrawScope.drawGhibliPlantedHabit(
         )
     }
 
-    val swayDeg = sway * (if (slot.plant.stage >= PlantStage.LEAVES) 1.5f else 0.7f)
-    rotate(swayDeg, pivot = Offset(cx, baseY)) {
-        drawImage(
-            image = bitmap,
-            dstOffset = IntOffset((cx - drawW / 2f).roundToInt(), (baseY - drawH).roundToInt()),
-            dstSize = IntSize(drawW, drawH),
-            colorFilter = colorFilter,
-        )
+    val swayDeg = sway * (if (stage >= PlantStage.LEAVES) 1.85f else 0.85f)
+    scale(scaleX = 1f - waterBounce * 0.6f, scaleY = 1f + waterBounce, pivot = Offset(cx, baseY)) {
+        rotate(swayDeg, pivot = Offset(cx, baseY)) {
+            drawImage(
+                image = bitmap,
+                dstOffset = IntOffset((cx - drawW / 2f).roundToInt(), (baseY - drawH).roundToInt()),
+                dstSize = IntSize(drawW, drawH),
+                colorFilter = colorFilter,
+            )
+        }
     }
 
-    // Subtle sunlit shimmer on plants watered today or top-tier GOLDEN / STARRY plants
-    if (doneToday || slot.plant.stage >= PlantStage.GOLDEN) {
-        val count = if (slot.plant.stage >= PlantStage.GOLDEN) 4 else 2
+    // Visual evolution for EVERY species: Levels 6+ sprout companion wildflowers around the base in the habit's accent color!
+    if (stage >= PlantStage.OPENING) {
+        val budCount = if (stage >= PlantStage.MEADOW) 5 else 3
+        for (b in 0 until budCount) {
+            val spread = (b - (budCount - 1) / 2f) * (drawW * 0.19f)
+            val bx = cx + spread
+            val by = baseY - (if (b % 2 == 0) 4f else 8f).dp.toPx()
+            val swayOff = sway * 1.4.dp.toPx()
+            drawCircle(accentColor.copy(alpha = 0.90f), 2.8.dp.toPx(), Offset(bx + swayOff, by))
+            drawCircle(Color(0xFFFFF8DC).copy(alpha = 0.95f), 1.1.dp.toPx(), Offset(bx + swayOff, by))
+        }
+    }
+
+    // Levels 10+ (MEADOW / BUTTERFLY / SWARM+): dedicated tiny fluttering petal-butterfly orbiting THIS plant!
+    if (stage >= PlantStage.MEADOW) {
+        val orbitA = simTimeSec * 1.55f + slot.xFrac * 8f
+        val mx = cx + cos(orbitA) * drawW * 0.44f
+        val my = baseY - drawH * 0.68f + sin(orbitA * 2f) * 7.dp.toPx()
+        val wingFlap = 0.45f + 0.55f * kotlin.math.abs(sin(simTimeSec * 14f + slot.xFrac * 5f))
+        val wingColor = if (stage >= PlantStage.GOLDEN) Color(0xFFFFE082) else accentColor.copy(alpha = 0.92f)
+        drawOval(wingColor, Offset(mx - 4.dp.toPx() * wingFlap, my - 2.5.dp.toPx()), Size(4.dp.toPx() * wingFlap, 4.dp.toPx()))
+        drawOval(wingColor, Offset(mx, my - 2.5.dp.toPx()), Size(4.dp.toPx() * wingFlap, 4.dp.toPx()))
+    }
+
+    // Subtle sunlit shimmer on plants watered today or top-tier GOLDEN / STARRY orbiting stars!
+    if (doneToday || stage >= PlantStage.GOLDEN) {
+        val count = when (stage) {
+            PlantStage.STARRY -> 5
+            PlantStage.GOLDEN -> 4
+            else -> 2
+        }
+        val sparkColor = if (stage == PlantStage.STARRY) Color(0xFFE8DCFF) else Color(0xFFFFE57F)
         for (i in 0 until count) {
             val angle = phase * 2.0 * PI + i * (2.0 * PI / count)
-            val sx = cx + cos(angle).toFloat() * drawW * 0.34f
-            val sy = baseY - drawH * (0.48f + 0.20f * sin(angle * 1.5).toFloat())
+            val sx = cx + cos(angle).toFloat() * drawW * 0.36f
+            val sy = baseY - drawH * (0.48f + 0.22f * sin(angle * 1.5).toFloat())
             val alpha = 0.35f + 0.55f * ((sin(phase * 8.0 * PI + i).toFloat() + 1f) / 2f)
-            drawCircle(Color(0xFFFFE57F).copy(alpha = alpha * 0.45f), 4.dp.toPx(), Offset(sx, sy))
-            drawCircle(Color(0xFFFFFBE0).copy(alpha = alpha), 1.6.dp.toPx(), Offset(sx, sy))
+            drawCircle(sparkColor.copy(alpha = alpha * 0.48f), 4.dp.toPx(), Offset(sx, sy))
+            if (stage == PlantStage.STARRY) {
+                val arm = 3.2.dp.toPx() * alpha
+                drawLine(Color.White.copy(alpha = alpha), Offset(sx - arm, sy), Offset(sx + arm, sy), 1.dp.toPx())
+                drawLine(Color.White.copy(alpha = alpha), Offset(sx, sy - arm), Offset(sx, sy + arm), 1.dp.toPx())
+            } else {
+                drawCircle(Color(0xFFFFFBE0).copy(alpha = alpha), 1.6.dp.toPx(), Offset(sx, sy))
+            }
         }
     }
 }
@@ -2040,28 +2339,32 @@ private fun DrawScope.drawSeasonalParticles(
 }
 
 private fun DrawScope.drawRealisticButterflies(
-    butterfly: ImageBitmap,
-    phase: Float,
+    butterflyOpen: ImageBitmap,
+    butterflyFlap: ImageBitmap,
+    agents: List<LiveButterflyAgent>,
     colorFilter: ColorFilter?,
 ) {
     val w = size.width
     val h = size.height
-    val drawW = (w * 0.064f).roundToInt().coerceAtLeast(18)
-    val drawH = (drawW * butterfly.height.toFloat() / butterfly.width.toFloat()).roundToInt().coerceAtLeast(12)
 
-    listOf(0.30f to 0.42f, 0.66f to 0.46f).forEachIndexed { idx, (bx, by) ->
-        val dir = if (idx == 0) 1.0 else -1.0
-        val t = phase * 2.0 * PI * dir + idx * 1.8
-        val x = w * bx + cos(t).toFloat() * 30.dp.toPx()
-        val y = h * by + sin(2.0 * t).toFloat() * 13.dp.toPx()
-        val flap = 0.42f + 0.58f * ((sin(phase * 34.0 * PI + idx * 2.1).toFloat() + 1f) / 2f)
-        val tilt = (sin(t).toFloat() * 18f) - 10f
+    agents.forEach { b ->
+        val wingWave = sin(b.wingPhase)
+        val useFlap = wingWave > 0.05f
+        val bmp = if (useFlap) butterflyFlap else butterflyOpen
+        val drawW = (w * (if (useFlap) 0.058f else 0.064f)).roundToInt().coerceAtLeast(16)
+        val drawH = (drawW * bmp.height.toFloat() / bmp.width.toFloat()).roundToInt().coerceAtLeast(12)
+        val liftBob = if (useFlap) -2.4.dp.toPx() else 1.2.dp.toPx()
+        val x = w * b.x
+        val y = h * b.y + liftBob
+        val flipX = if (b.facingRight) 1f else -1f
+        val squashX = 0.84f + 0.16f * kotlin.math.abs(wingWave)
+        val pitchDeg = (b.vy * 180f).coerceIn(-18f, 18f)
 
         translate(x, y) {
-            rotate(tilt, Offset.Zero) {
-                scale(scaleX = flap, scaleY = 1f, pivot = Offset.Zero) {
+            scale(scaleX = flipX * squashX, scaleY = 1f, pivot = Offset.Zero) {
+                rotate(pitchDeg, Offset.Zero) {
                     drawImage(
-                        image = butterfly,
+                        image = bmp,
                         dstOffset = IntOffset(-drawW / 2, -drawH / 2),
                         dstSize = IntSize(drawW, drawH),
                         colorFilter = colorFilter,

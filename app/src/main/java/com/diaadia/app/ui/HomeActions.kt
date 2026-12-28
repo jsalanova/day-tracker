@@ -3,20 +3,26 @@ package com.diaadia.app.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.sin
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HomeActions(
     readyCapsules: Int = 0,
@@ -26,80 +32,51 @@ internal fun HomeActions(
     onMoment: () -> Unit,
     onEveningCheckIn: (() -> Unit)? = null,
 ) {
-    val compactPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-    val labelStyle = MaterialTheme.typography.labelMedium
-    val btnHeight = Modifier.heightIn(min = 34.dp)
+    val palette = MaterialTheme.colorScheme
+    val isEvening = LocalTime.now().hour >= 19
     val capsulesLabel = if (readyCapsules > 0) "💌 Cápsulas ($readyCapsules)" else "⏳ Cápsulas"
+    val checkInLabel = if (pendingCount > 0) "🌙 Cierre ($pendingCount)" else "🌙 Cierre"
 
-    if (onEveningCheckIn != null) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilledTonalButton(
-                    onClick = onMoment,
-                    contentPadding = compactPadding,
-                    modifier = btnHeight.weight(1f),
-                ) {
-                    Text("Necesito un momento", style = labelStyle, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = onEveningCheckIn,
-                    contentPadding = compactPadding,
-                    modifier = btnHeight.weight(1f),
-                ) {
-                    val label = if (pendingCount > 0) "🌙 Cierre ($pendingCount)" else "🌙 Cierre"
-                    Text(label, style = labelStyle, maxLines = 1, softWrap = false)
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(
-                    onClick = onBadges,
-                    contentPadding = compactPadding,
-                    modifier = btnHeight.weight(1f),
-                ) {
-                    Text("🏆 Insignias", style = labelStyle, maxLines = 1, softWrap = false)
-                }
-                if (readyCapsules > 0) {
-                    FilledTonalButton(
-                        onClick = onCapsules,
-                        contentPadding = compactPadding,
-                        modifier = btnHeight.weight(1f),
-                    ) {
-                        Text(capsulesLabel, style = labelStyle, maxLines = 1, softWrap = false)
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onCapsules,
-                        contentPadding = compactPadding,
-                        modifier = btnHeight.weight(1f),
-                    ) {
-                        Text(capsulesLabel, style = labelStyle, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
+    @Composable
+    fun ActionPill(
+        label: String,
+        highlighted: Boolean = false,
+        onClick: () -> Unit,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = if (highlighted) palette.primaryContainer else palette.surfaceContainer,
+            contentColor = if (highlighted) palette.onPrimaryContainer else palette.onSurface,
+            border = if (highlighted) null else androidx.compose.foundation.BorderStroke(1.dp, palette.outlineVariant.copy(alpha = 0.65f)),
+            modifier = Modifier.clickable(onClick = onClick),
+        ) {
+            Text(
+                label,
+                Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
-    } else {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilledTonalButton(
-                onClick = onMoment,
-                contentPadding = compactPadding,
-                modifier = btnHeight.weight(1.3f),
-            ) {
-                Text("Necesito un momento", style = labelStyle, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            }
-            OutlinedButton(
-                onClick = onBadges,
-                contentPadding = compactPadding,
-                modifier = btnHeight.weight(1f),
-            ) {
-                Text("🏆 Insignias", style = labelStyle, maxLines = 1, softWrap = false)
-            }
-            OutlinedButton(
-                onClick = onCapsules,
-                contentPadding = compactPadding,
-                modifier = btnHeight.weight(1f),
-            ) {
-                Text(capsulesLabel, style = labelStyle, maxLines = 1, softWrap = false)
-            }
+    }
+
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (readyCapsules > 0) {
+            ActionPill(capsulesLabel, highlighted = true, onClick = onCapsules)
+        }
+        ActionPill("Necesito un momento", highlighted = false, onClick = onMoment)
+        if (onEveningCheckIn != null) {
+            ActionPill(checkInLabel, highlighted = isEvening && pendingCount > 0, onClick = onEveningCheckIn)
+        }
+        ActionPill("🏆 Insignias", highlighted = false, onClick = onBadges)
+        if (readyCapsules == 0) {
+            ActionPill(capsulesLabel, highlighted = false, onClick = onCapsules)
         }
     }
 }

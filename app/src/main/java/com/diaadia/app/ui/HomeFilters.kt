@@ -35,6 +35,8 @@ internal fun FilterBar(
     paused: Boolean,
     exceeded: Boolean,
     showSearch: Boolean = false,
+    compactMode: Boolean = false,
+    onToggleCompact: (() -> Unit)? = null,
     onReorder: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -63,6 +65,16 @@ internal fun FilterBar(
                         }
                     }
                 }
+                if (onReorder != null) item {
+                    AssistChip(onClick = onReorder, label = { Text("⇅ Ordenar", maxLines = 1, softWrap = false) })
+                }
+                if (onToggleCompact != null) item {
+                    FilterChip(
+                        selected = compactMode,
+                        onClick = onToggleCompact,
+                        label = { Text(if (compactMode) "▤ Compacta" else "▦ Vista", maxLines = 1, softWrap = false) },
+                    )
+                }
                 if (showSearch || filters.searchOpen) item {
                     FilterChip(
                         selected = filters.searchOpen || filters.query.isNotBlank(),
@@ -76,9 +88,6 @@ internal fun FilterBar(
                         },
                         label = { Text("🔍 Buscar", maxLines = 1, softWrap = false) },
                     )
-                }
-                if (onReorder != null) item {
-                    AssistChip(onClick = onReorder, label = { Text("⇅ Ordenar", maxLines = 1, softWrap = false) })
                 }
             }
         }

@@ -58,6 +58,9 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.diaadia.app.logic.resolvedRpgAttribute
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -426,7 +429,11 @@ private fun HomeScreen(
         }
     }
     if (showHomeTemplates) {
+        val lowestAttr = remember(heroSheet) { heroSheet.attributes.values.minByOrNull { it.xp }?.attribute }
+        val existingNames = remember(habits) { habits.map { it.name }.toSet() }
         TemplateGalleryDialog(
+            existingHabitNames = existingNames,
+            lowestRpgAttribute = lowestAttr,
             onDismiss = { showHomeTemplates = false },
             onCustomize = { tpl ->
                 vm.save(tpl.toHabit(today))
@@ -434,6 +441,10 @@ private fun HomeScreen(
             },
             onQuickCreate = { tpl ->
                 vm.save(tpl.toHabit(today))
+                showHomeTemplates = false
+            },
+            onQuickCreateMany = { list ->
+                vm.saveMany(list.map { it.toHabit(today) })
                 showHomeTemplates = false
             },
         )
@@ -518,6 +529,37 @@ private fun HomeScreen(
         val overview = screen == Screen.Stats
         val activeStats = if (overview) todayStats else selectedStats
         val activeDay = if (overview) today else selectedDay
+        val homeContext = LocalContext.current.applicationContext
+        val homePrefs = remember(homeContext) { homeContext.getSharedPreferences("home_prefs", android.content.Context.MODE_PRIVATE) }
+        var homeCompact by remember { mutableStateOf(homePrefs.getBoolean("compact_cards", false)) }
+        var statsPeriod by rememberSaveable { mutableStateOf(StatsPeriod.DAYS_7) }
+        val statsScope = androidx.compose.runtime.rememberCoroutineScope()
+        val statsActivityContext = LocalContext.current
+        var homeWeekOffset by rememberSaveable { mutableStateOf(0) }
+        var focusDismissedDay by rememberSaveable { mutableStateOf(-1L) }
+        var completedCollapsed by rememberSaveable { mutableStateOf(false) }
+        val todayJournalEntry = remember(journal, today) { journal.firstOrNull { it.day == today } }
+        val showQuickMood = !overview && !privacyLocked && activeDay == today && habits.isNotEmpty() && todayJournalEntry?.mood == null
+        val giftCollectedToday by remember(homeContext, today) {
+            homeContext.observeDailyGiftCollected(today)
+        }.collectAsState(remember(homeContext, today) { homeContext.dailyGiftCollected(today) })
+        var rpgToastText by remember { mutableStateOf<String?>(null) }
+        var rpgToastSeq by remember { mutableStateOf(0) }
+        LaunchedEffect(rpgToastSeq) {
+            if (rpgToastSeq > 0) {
+                kotlinx.coroutines.delay(2100)
+                rpgToastText = null
+            }
+        }
+        fun logHabitWithFeedback(habit: Habit, delta: Int, day: Long) {
+            vm.change(habit, delta, day)
+            if (delta > 0 || (delta == 0 && habit.goalType == GoalType.MAXIMUM)) {
+                val attr = habit.resolvedRpgAttribute()
+                rpgToastText = "✨ ${attr.emoji} +XP ${attr.label} · 🌱 Jardín regado"
+                rpgToastSeq++
+            }
+        }
+
         val groups = habits.groupNames()
         val group = filters.group?.takeIf { name -> habits.any { it.groupName == name } }
         val paused = vacations.paused(activeDay)
@@ -532,9 +574,10 @@ private fun HomeScreen(
                     h.cue.contains(searchQuery, ignoreCase = true)
                 )
         }
-        val stripStates = remember(habits, todayStats, vacations, today) {
+        val stripEndDay = today - homeWeekOffset * 7L
+        val stripStates = remember(habits, todayStats, vacations, stripEndDay) {
             if (habits.isEmpty()) emptyMap()
-            else ((today - 6)..today).associateWith { d ->
+            else ((stripEndDay - 6)..stripEndDay).associateWith { d ->
                 if (vacations.paused(d)) DayStripState.PAUSED
                 else {
                     val activeOnDay = habits.filter { !it.isPausedOn(d) && it.isScheduledOn(d) && d >= it.createdAt }
@@ -553,14 +596,33 @@ private fun HomeScreen(
                 }
             }
         }
+        val focusNextStats = remember(habits, todayStats, activeDay, today, paused, focusDismissedDay) {
+            if (overview || activeDay != today || paused || focusDismissedDay == today) null
+            else {
+                val pending = habits.mapNotNull { h ->
+                    val st = todayStats[h.id] ?: return@mapNotNull null
+                    if (!h.isPausedOn(today) && h.isScheduledOn(today) && !st.progress.doneToday && !st.progress.skipped && !st.progress.frozen) st
+                    else null
+                }
+                if (pending.size < 2) null
+                else {
+                    val slot = when (java.time.LocalTime.now().hour) {
+                        in 6..11 -> TimeOfDay.MORNING
+                        in 12..18 -> TimeOfDay.AFTERNOON
+                        else -> TimeOfDay.EVENING
+                    }
+                    pending.firstOrNull { it.progress.habit.timeOfDay == slot } ?: pending.first()
+                }
+            }
+        }
         val listState = androidx.compose.foundation.lazy.rememberLazyListState()
         LaunchedEffect(screen, tab) { listState.scrollToItem(0) }
         Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = 680.dp).fillMaxSize(),
             state = listState,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(if (overview) 14.dp else 9.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (overview) 14.dp else 8.dp),
         ) {
             if (overview) {
                 item {
@@ -570,11 +632,29 @@ private fun HomeScreen(
                         stats = todayStats.values,
                         tab = tab,
                         selectTab = { tab = it },
-                        longPeriod = longPeriod,
-                        select = { longPeriod = it },
+                        period = statsPeriod,
+                        selectPeriod = { statsPeriod = it },
                         heroAvatar = heroProfile.avatar,
                         heroLevel = heroSheet.level,
                         onOpenHero = { navigate(Screen.Character) },
+                        onExportPdf = {
+                            statsScope.launch {
+                                val currentMonth = java.time.YearMonth.from(LocalDate.ofEpochDay(today))
+                                val moodMap = if (privacyLocked) emptyMap() else journal.mapNotNull { j -> j.mood?.let { j.day to it } }.toMap()
+                                val report = com.diaadia.app.logic.buildMonthlyReport(currentMonth, today, todayStats.values, moodMap, vacations)
+                                val uri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching { com.diaadia.app.logic.PdfReportExporter.createShareableUri(statsActivityContext, report) }.getOrNull()
+                                }
+                                if (uri != null) {
+                                    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                        type = "application/pdf"
+                                        putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    runCatching { statsActivityContext.startActivity(android.content.Intent.createChooser(intent, "Compartir informe PDF")) }
+                                }
+                            }
+                        },
                     )
                 }
                 if (tab == StatsTab.CALENDAR) {
@@ -592,8 +672,35 @@ private fun HomeScreen(
                     return@LazyColumn
                 }
                 if (tab == StatsTab.MOOD) {
-                    item { PrivateContent { MoodCard(vm, today, longPeriod, todayStats.values) { navigate(Screen.Journal) } } }
+                    item {
+                        PrivateContent {
+                            MoodCard(
+                                vm = vm,
+                                today = today,
+                                periodDays = statsPeriod.days,
+                                stats = todayStats.values,
+                                onQuickMood = { picked ->
+                                    vm.saveJournal(
+                                        com.diaadia.app.data.JournalEntry(
+                                            day = today,
+                                            mood = picked,
+                                            note = todayJournalEntry?.note.orEmpty(),
+                                        ),
+                                    )
+                                },
+                                open = { navigate(Screen.Journal) },
+                            )
+                        }
+                    }
                     return@LazyColumn
+                }
+                if (habits.isNotEmpty()) {
+                    item(key = "exec-stats-summary") {
+                        ExecutiveStatsCard(todayStats.values, today, statsPeriod)
+                    }
+                    item(key = "consistency-heatmap") {
+                        ConsistencyHeatmapCard(todayStats.values, today)
+                    }
                 }
             } else {
                 item {
@@ -602,15 +709,32 @@ private fun HomeScreen(
                         onAdd = onAdd,
                         heroAvatar = heroProfile.avatar,
                         heroLevel = heroSheet.level,
+                        heroXpProgress = heroSheet.levelProgress,
                         onOpenHero = { navigate(Screen.Character) },
+                        onBrowseTemplates = { showHomeTemplates = true },
                     )
                 }
                 if (habits.isNotEmpty()) {
-                    item { HomeDayStrip(today, selectedDay, stripStates) { selectedDay = it } }
+                    item {
+                        HomeDayStrip(
+                            today = today,
+                            selectedDay = selectedDay,
+                            dayStates = stripStates,
+                            weekOffset = homeWeekOffset,
+                            onWeekOffsetChange = { homeWeekOffset = it },
+                            onSelect = { selectedDay = it },
+                        )
+                    }
                 }
                 item {
                     if (vacations.paused(activeDay)) VacationSettings(vm, today)
-                    else DailySummary(activeDay, activeStats.values.filter { !it.progress.habit.isPausedOn(activeDay) && it.progress.habit.isScheduledOn(activeDay) })
+                    else DailySummary(
+                        today = activeDay,
+                        stats = activeStats.values.filter { !it.progress.habit.isPausedOn(activeDay) && it.progress.habit.isScheduledOn(activeDay) },
+                        bestActiveStreak = allTodayStats.maxOfOrNull { it.currentStreak } ?: 0,
+                        gardenGiftReady = !giftCollectedToday && habits.isNotEmpty(),
+                        onOpenGarden = { navigate(Screen.Garden) },
+                    )
                 }
                 item {
                     val capsules by vm.capsules.collectAsState()
@@ -631,6 +755,43 @@ private fun HomeScreen(
                         onEveningCheckIn = if (habits.isNotEmpty()) ({ showEveningCheckIn = true }) else null,
                     )
                 }
+                if (showQuickMood) {
+                    item(key = "quick-mood-checkin") {
+                        QuickMoodCheckInStrip { picked ->
+                            vm.saveJournal(
+                                com.diaadia.app.data.JournalEntry(
+                                    day = today,
+                                    mood = picked,
+                                    note = todayJournalEntry?.note.orEmpty(),
+                                ),
+                            )
+                            val emoji = when (picked) {
+                                com.diaadia.app.data.Mood.GREAT -> "😄"
+                                com.diaadia.app.data.Mood.GOOD -> "🙂"
+                                com.diaadia.app.data.Mood.NEUTRAL -> "😐"
+                                com.diaadia.app.data.Mood.LOW -> "🙁"
+                                com.diaadia.app.data.Mood.VERY_LOW -> "😢"
+                            }
+                            rpgToastText = "$emoji Ánimo guardado · Tu jardín refleja el clima"
+                            rpgToastSeq++
+                        }
+                    }
+                }
+                if (focusNextStats != null) {
+                    item(key = "focus-next-${focusNextStats.progress.habit.id}") {
+                        val fHabit = focusNextStats.progress.habit
+                        val fp = focusNextStats.progress
+                        FocusNextHabitBanner(
+                            stats = focusNextStats,
+                            onAction = {
+                                val delta = if (fp.canConfirm) 0 else fHabit.effectiveStep
+                                logHabitWithFeedback(fHabit, delta, today)
+                            },
+                            onOpen = { onOpen(fHabit.id) },
+                            onDismiss = { focusDismissedDay = today },
+                        )
+                    }
+                }
                 if (habits.isNotEmpty()) item {
                     FilterBar(
                         filters = filters,
@@ -640,6 +801,12 @@ private fun HomeScreen(
                         paused = paused,
                         exceeded = activeStats.values.any { it.progress.exceeded },
                         showSearch = habits.size >= 5,
+                        compactMode = homeCompact,
+                        onToggleCompact = {
+                            val next = !homeCompact
+                            homeCompact = next
+                            homePrefs.edit().putBoolean("compact_cards", next).apply()
+                        },
                         onReorder = if (habits.size > 1) ({ reordering = true }) else null,
                     )
                 }
@@ -698,7 +865,8 @@ private fun HomeScreen(
                                     stats = data,
                                     today = activeDay,
                                     open = { onOpen(habit.id) },
-                                    change = { vm.change(habit, it, activeDay) },
+                                    change = { logHabitWithFeedback(habit, it, activeDay) },
+                                    compact = homeCompact,
                                     onQuickEntry = { quickEntryHabitId = habit.id },
                                     onTimer = { timerHabitId = habit.id },
                                     onToggleSubtask = { idx -> vm.toggleSubtask(habit, activeDay, idx) },
@@ -707,6 +875,69 @@ private fun HomeScreen(
                                     onLogTime = { logTimeHabitId = habit.id },
                                 )
                             }
+                        }
+                    }
+                }
+            } else if (!overview && !grouped && filter == HabitFilter.ALL) {
+                val pendingList = visible.filter { activeStats[it.id]?.progress?.doneToday != true }
+                val completedList = visible.filter { activeStats[it.id]?.progress?.doneToday == true }
+                val splitCompleted = pendingList.isNotEmpty() && completedList.isNotEmpty()
+                val primaryList = if (splitCompleted) pendingList else visible
+                items(primaryList, key = { it.id }) { habit ->
+                    val data = activeStats[habit.id] ?: return@items
+                    GoalCard(
+                        stats = data,
+                        today = activeDay,
+                        open = { onOpen(habit.id) },
+                        change = { logHabitWithFeedback(habit, it, activeDay) },
+                        compact = homeCompact,
+                        onQuickEntry = { quickEntryHabitId = habit.id },
+                        onTimer = { timerHabitId = habit.id },
+                        onToggleSubtask = { idx -> vm.toggleSubtask(habit, activeDay, idx) },
+                        onCardioLog = { cardioHabitId = habit.id },
+                        onWorkoutLog = { workoutHabitId = habit.id },
+                        onLogTime = { logTimeHabitId = habit.id },
+                    )
+                }
+                if (splitCompleted) {
+                    item(key = "completed-today-header") {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { completedCollapsed = !completedCollapsed }
+                                .padding(top = 4.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "✓ Completados hoy (${completedList.size})",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                if (completedCollapsed) "Mostrar ▸" else "Ocultar ▾",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (!completedCollapsed) {
+                        items(completedList, key = { it.id }) { habit ->
+                            val data = activeStats[habit.id] ?: return@items
+                            GoalCard(
+                                stats = data,
+                                today = activeDay,
+                                open = { onOpen(habit.id) },
+                                change = { logHabitWithFeedback(habit, it, activeDay) },
+                                compact = homeCompact,
+                                onQuickEntry = { quickEntryHabitId = habit.id },
+                                onTimer = { timerHabitId = habit.id },
+                                onToggleSubtask = { idx -> vm.toggleSubtask(habit, activeDay, idx) },
+                                onCardioLog = { cardioHabitId = habit.id },
+                                onWorkoutLog = { workoutHabitId = habit.id },
+                                onLogTime = { logTimeHabitId = habit.id },
+                            )
                         }
                     }
                 }
@@ -723,12 +954,13 @@ private fun HomeScreen(
                     }
                     items(section, key = { it.id }) { habit ->
                         val data = activeStats[habit.id] ?: return@items
-                        if (overview) OverviewCard(data, today, longPeriod) { onOpen(habit.id) }
+                        if (overview) OverviewCard(data, today, statsPeriod) { onOpen(habit.id) }
                         else GoalCard(
                             stats = data,
                             today = activeDay,
                             open = { onOpen(habit.id) },
-                            change = { vm.change(habit, it, activeDay) },
+                            change = { logHabitWithFeedback(habit, it, activeDay) },
+                            compact = homeCompact,
                             onQuickEntry = { quickEntryHabitId = habit.id },
                             onTimer = { timerHabitId = habit.id },
                             onToggleSubtask = { idx -> vm.toggleSubtask(habit, activeDay, idx) },
@@ -737,6 +969,28 @@ private fun HomeScreen(
                             onLogTime = { logTimeHabitId = habit.id },
                         )
                     }
+                }
+            }
+        }
+        // Floating RPG XP + Garden Micro-Toast when completing habits on Inicio!
+        if (!overview) {
+            rpgToastText?.let { msg ->
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp, start = 16.dp, end = 16.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    shadowElevation = 4.dp,
+                ) {
+                    Text(
+                        msg,
+                        Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
                 }
             }
         }

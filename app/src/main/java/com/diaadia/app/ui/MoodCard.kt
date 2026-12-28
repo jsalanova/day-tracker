@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.diaadia.app.data.GoalType
+import com.diaadia.app.data.Mood
 import com.diaadia.app.data.MoodRecord
 import com.diaadia.app.logic.HabitStats
 import com.diaadia.app.logic.MoodSample
@@ -29,17 +30,25 @@ private val spanish = Locale("es")
 private fun Double.score() = String.format(spanish, "%.1f", this)
 
 @Composable
-fun MoodCard(vm: HabitViewModel, today: Long, longPeriod: Boolean, stats: Collection<HabitStats>, open: () -> Unit) {
+fun MoodCard(
+    vm: HabitViewModel,
+    today: Long,
+    periodDays: Int,
+    stats: Collection<HabitStats>,
+    onQuickMood: ((Mood) -> Unit)? = null,
+    open: () -> Unit,
+) {
     val records by remember(vm, today) { vm.moods(today) }.collectAsState(initial = null)
     val pauses by vm.pauses.collectAsState(initial = emptyList())
     val data = records ?: return
-    var annual by rememberSaveable(longPeriod) { mutableStateOf(false) }
-    val days = if (longPeriod) 30 else 7
+    var annual by rememberSaveable(periodDays) { mutableStateOf(false) }
+    val days = periodDays
     val periods = remember(data, today, days, annual) { moodPeriods(data, today, days, annual) }
     val count = periods.sumOf { it.count }
+    val hasTodayMood = remember(data, today) { data.any { it.day == today } }
     Card(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -54,7 +63,7 @@ fun MoodCard(vm: HabitViewModel, today: Long, longPeriod: Boolean, stats: Collec
                 }
             }
             if (count == 0) {
-                Text(if (data.isEmpty()) "Elige un emoji en el diario para ver aquí cómo cambia tu ánimo."
+                Text(if (data.isEmpty()) "Elige un emoji para ver aquí cómo evoluciona tu ánimo."
                     else "No hay estados de ánimo en los últimos $days días.")
             } else {
                 val average = periods.sumOf { (it.average ?: 0.0) * it.count } / count
@@ -63,6 +72,9 @@ fun MoodCard(vm: HabitViewModel, today: Long, longPeriod: Boolean, stats: Collec
                 Text(if (annual) "Media mensual · Últimos 12 meses" else "Ánimo diario · Últimos $days días",
                     style = MaterialTheme.typography.bodySmall)
                 MoodChart(periods, annual)
+            }
+            if (!hasTodayMood && onQuickMood != null) {
+                QuickMoodCheckInStrip(onPickMood = onQuickMood)
             }
             if (pauses.isNotEmpty()) {
                 HorizontalDivider()
@@ -81,6 +93,44 @@ fun MoodCard(vm: HabitViewModel, today: Long, longPeriod: Boolean, stats: Collec
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (stats.isNotEmpty()) {
+                // Automatic Habit-to-Mood Impact Ranking (90-day correlation across all habits!)
+                val rankedImpact = remember(stats, data, today) {
+                    stats.mapNotNull { st ->
+                        val cmp = st.compareMood(data, today - 90, today)
+                        val metAvg = cmp.met.average ?: return@mapNotNull null
+                        val otherSample = if (st.progress.habit.goalType == GoalType.WEEKLY) cmp.unlogged else {
+                            if (cmp.below.count >= 2) cmp.below else cmp.unlogged
+                        }
+                        val otherAvg = otherSample.average ?: return@mapNotNull null
+                        if (cmp.met.count < 2 || otherSample.count < 2) return@mapNotNull null
+                        Triple(st.progress.habit, metAvg - otherAvg, metAvg to otherAvg)
+                    }.sortedByDescending { it.second }
+                }
+                if (rankedImpact.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text("✨ Ranking de impacto en tu ánimo (90 días)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    rankedImpact.take(4).forEach { (habit, delta, avgs) ->
+                        val sign = if (delta >= 0) "+" else ""
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "${habit.emoji} ${habit.name}",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                "$sign${delta.score()} (${avgs.first.score()} vs ${avgs.second.score()})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (delta >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
                 HorizontalDivider()
                 MoodByHabit(stats, data, periods.first().start.toEpochDay(), today)
             }

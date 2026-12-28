@@ -288,6 +288,7 @@ class HabitJourneyTest {
         awaitText("Crea un hábito para comparar tu progreso.")
         tap("Jardín")
         tap("Personalizar")
+        tap("✨ Detalles")
         ui.onNodeWithText("Margarita").assertIsSelected()
         tap("Aplicar")
         tap("Ver niveles")
@@ -385,7 +386,7 @@ class HabitJourneyTest {
         icon("Sumar en Meditar")
         awaitText("Objetivo cumplido", true)
         icon("Restar en Meditar")
-        awaitText("Al menos 1 al día")
+        awaitText("Al menos 1 al día", true)
 
         tap("⇅ Ordenar")
         awaitText("Ordenar hábitos")
@@ -521,7 +522,9 @@ class HabitJourneyTest {
         // Also verify Estadísticas (Hábitos + Comparar) displays timing analytics
         icon("Volver")
         tap("Estadísticas")
+        ui.onAllNodes(hasScrollAction())[0].performScrollToNode(hasText("🕒 Ritmo", substring = true))
         awaitText("🕒 Ritmo", true)
+        ui.onAllNodes(hasScrollAction())[0].performScrollToIndex(0)
         tap("Comparar")
         awaitText("🕒 Ritmo y horarios")
     }

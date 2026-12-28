@@ -16,6 +16,8 @@ enum class TemplateCategory(val label: String, val emoji: String) {
     LEARNING("Lectura y estudio", "📖"),
     REDUCE("Reducir", "📉"),
     PRODUCTIVITY("Hogar y rutina", "🏡"),
+    SOCIAL("Social", "🤝"),
+    FINANCE("Finanzas", "💰"),
 }
 
 data class SmartTemplate(
@@ -56,6 +58,8 @@ data class SmartTemplate(
             category == TemplateCategory.MIND -> RpgAttribute.WIS
             category == TemplateCategory.LEARNING -> RpgAttribute.INT
             category == TemplateCategory.PRODUCTIVITY -> RpgAttribute.CHA
+            category == TemplateCategory.SOCIAL -> RpgAttribute.CHA
+            category == TemplateCategory.FINANCE -> RpgAttribute.WIS
             else -> RpgAttribute.CON
         }
     }
@@ -788,10 +792,189 @@ object SmartTemplateCatalog {
             subtasks = listOf("Cocina", "Baño", "Aspirar / fregar"),
             keywords = listOf("colada", "casa", "hogar", "lavadora"),
         ),
+
+        // ── SOCIAL Y RELACIONES ────────────────────────────────────────
+        SmartTemplate(
+            id = "call_loved_ones",
+            category = TemplateCategory.SOCIAL,
+            name = "Llamar a familia o amigos",
+            emoji = "📞",
+            color = ROSE,
+            summary = "Dedica 3 días a la semana a cuidar tus vínculos importantes.",
+            target = 3,
+            goalType = GoalType.WEEKLY,
+            rpgAttribute = RpgAttribute.CHA,
+            keywords = listOf("familia", "amigos", "llamar", "social", "hablar"),
+        ),
+        SmartTemplate(
+            id = "quality_time_no_phone",
+            category = TemplateCategory.SOCIAL,
+            name = "Tiempo de calidad sin móvil",
+            emoji = "💬",
+            color = PURPLE,
+            summary = "Comparte al menos una comida o charla presente, sin pantallas.",
+            target = 1,
+            timeOfDay = TimeOfDay.EVENING,
+            rpgAttribute = RpgAttribute.CHA,
+            keywords = listOf("pareja", "familia", "charla", "presente", "desconexión"),
+        ),
+        SmartTemplate(
+            id = "kind_gesture",
+            category = TemplateCategory.SOCIAL,
+            name = "Gesto amable o mensaje",
+            emoji = "💌",
+            color = GOLD,
+            summary = "Envía un mensaje de apoyo, agradece algo o ten un detalle diario.",
+            target = 1,
+            rpgAttribute = RpgAttribute.CHA,
+            keywords = listOf("amabilidad", "gratitud", "mensaje", "amistad", "carisma"),
+        ),
+        SmartTemplate(
+            id = "social_outing",
+            category = TemplateCategory.SOCIAL,
+            name = "Plan social semanal",
+            emoji = "☕",
+            color = GOLD,
+            summary = "Queda al menos 1 vez por semana para tomar algo o pasear.",
+            target = 1,
+            goalType = GoalType.WEEKLY,
+            rpgAttribute = RpgAttribute.CHA,
+            keywords = listOf("quedar", "salir", "amigos", "café", "ocio"),
+        ),
+        SmartTemplate(
+            id = "active_listening",
+            category = TemplateCategory.SOCIAL,
+            name = "Escucha activa",
+            emoji = "🫶",
+            color = TEAL,
+            summary = "Practica empatía y escucha sin interrumpir en una conversación.",
+            target = 1,
+            rpgAttribute = RpgAttribute.WIS,
+            keywords = listOf("empatía", "comunicación", "relaciones", "pareja"),
+        ),
+
+        // ── FINANZAS PERSONALES ────────────────────────────────────────
+        SmartTemplate(
+            id = "no_spend_day",
+            category = TemplateCategory.FINANCE,
+            name = "Día sin gastos extra",
+            emoji = "🪙",
+            color = GREEN,
+            summary = "Evita gastos innecesarios 4 días por semana y nota el ahorro.",
+            target = 4,
+            goalType = GoalType.WEEKLY,
+            rpgAttribute = RpgAttribute.WIS,
+            keywords = listOf("ahorrar", "dinero", "gastos", "minimalismo"),
+        ),
+        SmartTemplate(
+            id = "log_expenses",
+            category = TemplateCategory.FINANCE,
+            name = "Apuntar gastos del día",
+            emoji = "🧾",
+            color = BLUE,
+            summary = "Registra en 1 minuto lo gastado hoy para mantener claridad financiera.",
+            target = 1,
+            timeOfDay = TimeOfDay.EVENING,
+            rpgAttribute = RpgAttribute.INT,
+            keywords = listOf("presupuesto", "finanzas", "cuentas", "dinero"),
+        ),
+        SmartTemplate(
+            id = "weekly_savings",
+            category = TemplateCategory.FINANCE,
+            name = "Apartar ahorro semanal",
+            emoji = "🏦",
+            color = GOLD,
+            summary = "Transfiere una cantidad fija cada semana a tu colchón o meta.",
+            target = 1,
+            goalType = GoalType.WEEKLY,
+            rpgAttribute = RpgAttribute.WIS,
+            keywords = listOf("ahorro", "banco", "inversión", "futuro"),
+        ),
+        SmartTemplate(
+            id = "bring_lunch",
+            category = TemplateCategory.FINANCE,
+            name = "Llevar comida preparada",
+            emoji = "🍱",
+            color = TEAL,
+            summary = "Come más sano y ahorra llevando tupper 4 días a la semana.",
+            target = 4,
+            goalType = GoalType.WEEKLY,
+            rpgAttribute = RpgAttribute.CON,
+            keywords = listOf("tupper", "trabajo", "ahorrar", "cocinar", "comida"),
+        ),
+        SmartTemplate(
+            id = "financial_learning",
+            category = TemplateCategory.FINANCE,
+            name = "Aprender finanzas 15 min",
+            emoji = "📊",
+            color = INDIGO,
+            summary = "Lee o escucha un poco sobre educación financiera e inversión.",
+            target = 15,
+            unit = "min",
+            step = 5,
+            timerMinutes = 15,
+            rpgAttribute = RpgAttribute.INT,
+            keywords = listOf("inversión", "educación", "dinero", "leer", "economía"),
+        ),
     )
 
     val FEATURED: List<SmartTemplate> = ALL.filter { it.featured }
 
-    fun filter(query: String, category: TemplateCategory?): List<SmartTemplate> =
-        ALL.filter { (category == null || it.category == category) && it.matches(query) }
+    val PACKS: List<RoutinePack> = listOf(
+        RoutinePack(
+            id = "pack_morning",
+            emoji = "🌅",
+            title = "Mañana con energía",
+            subtitle = "Hidratación, rutina y movimiento suave",
+            templateIds = listOf("water_glasses", "morning_routine", "stretching", "plan_day"),
+        ),
+        RoutinePack(
+            id = "pack_night",
+            emoji = "🌙",
+            title = "Descanso reparador",
+            subtitle = "Sin pantallas, lectura y buen sueño",
+            templateIds = listOf("sleep_good", "no_phone_bed", "read_chapters", "gratitude"),
+        ),
+        RoutinePack(
+            id = "pack_fitness",
+            emoji = "💪",
+            title = "Fuerza y cardio",
+            subtitle = "Entrenamiento completo y pasos diarios",
+            templateIds = listOf("strength_full_body", "running", "walk_km", "water_liters"),
+        ),
+        RoutinePack(
+            id = "pack_reduce",
+            emoji = "📉",
+            title = "Reducir con calma",
+            subtitle = "Control por horas y mindfulness diario",
+            templateIds = listOf("reduce_alcohol", "reduce_coffee", "screen_time", "meditate"),
+        ),
+        RoutinePack(
+            id = "pack_mind_money",
+            emoji = "🧠",
+            title = "Claridad y finanzas",
+            subtitle = "Estudio, vínculos y ahorro constante",
+            templateIds = listOf("study_focus", "call_loved_ones", "no_spend_day", "log_expenses"),
+        ),
+    )
+
+    fun byId(id: String): SmartTemplate? = ALL.firstOrNull { it.id == id }
+
+    fun filter(
+        query: String,
+        category: TemplateCategory?,
+        attribute: RpgAttribute? = null,
+    ): List<SmartTemplate> = ALL.filter { tpl ->
+        (category == null || tpl.category == category) &&
+            (attribute == null || attribute == RpgAttribute.AUTO || tpl.resolvedAttribute() == attribute) &&
+            tpl.matches(query)
+    }
 }
+
+data class RoutinePack(
+    val id: String,
+    val emoji: String,
+    val title: String,
+    val subtitle: String,
+    val templateIds: List<String>,
+)

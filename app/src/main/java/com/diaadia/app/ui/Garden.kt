@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -57,6 +58,7 @@ import com.diaadia.app.data.Mood
 import com.diaadia.app.logic.Badge
 import com.diaadia.app.logic.GardenBackdrop
 import com.diaadia.app.logic.GardenBloom
+import com.diaadia.app.logic.GardenCareAction
 import com.diaadia.app.logic.GardenCompanion
 import com.diaadia.app.logic.GardenDecor
 import com.diaadia.app.logic.GardenPostcardExporter
@@ -70,7 +72,9 @@ import com.diaadia.app.logic.PlantSpecies
 import com.diaadia.app.logic.PlantStage
 import com.diaadia.app.logic.PotStyle
 import com.diaadia.app.logic.buildJapaneseGardenState
+import com.diaadia.app.logic.computeCompanionBond
 import com.diaadia.app.logic.computeTamagotchiStatus
+import com.diaadia.app.logic.dailyGardenEventForDay
 import com.diaadia.app.logic.gardenTotalPoints
 import com.diaadia.app.logic.lunarPhaseForDay
 import com.diaadia.app.logic.plant
@@ -78,6 +82,8 @@ import com.diaadia.app.logic.resolvedRpgAttribute
 
 internal fun Context.gardenStyle(): GardenStyle {
     val prefs = getSharedPreferences("garden_style", Context.MODE_PRIVATE)
+    val hiddenRaw = prefs.getString("hiddenBlooms", "").orEmpty()
+    val hidden = hiddenRaw.split(",").mapNotNull { name -> GardenBloom.entries.firstOrNull { it.name == name } }.toSet()
     return GardenStyle(
         species = PlantSpecies.entries.firstOrNull { it.name == prefs.getString("species", null) } ?: PlantSpecies.CLASSIC,
         pot = PotStyle.entries.firstOrNull { it.name == prefs.getString("pot", null) } ?: PotStyle.ACCENT,
@@ -87,6 +93,8 @@ internal fun Context.gardenStyle(): GardenStyle {
         companion = GardenCompanion.entries.firstOrNull { it.name == prefs.getString("companion", null) } ?: GardenCompanion.NONE,
         structure = GardenStructure.entries.firstOrNull { it.name == prefs.getString("structure", null) } ?: GardenStructure.NONE,
         syncMoodWeather = prefs.getBoolean("syncMoodWeather", true),
+        secondaryCompanion = GardenCompanion.entries.firstOrNull { it.name == prefs.getString("secondaryCompanion", null) } ?: GardenCompanion.NONE,
+        hiddenBlooms = hidden,
     )
 }
 
@@ -100,6 +108,8 @@ internal fun Context.saveGardenStyle(style: GardenStyle): Boolean =
         .putString("companion", style.companion.name)
         .putString("structure", style.structure.name)
         .putBoolean("syncMoodWeather", style.syncMoodWeather)
+        .putString("secondaryCompanion", style.secondaryCompanion.name)
+        .putString("hiddenBlooms", style.hiddenBlooms.joinToString(",") { it.name })
         .commit()
 
 internal fun Context.observeGardenStyle() = callbackFlow {
@@ -160,13 +170,20 @@ fun Garden(
     val style by remember(context) { context.observeGardenStyle() }.collectAsState(remember(context) { context.gardenStyle() })
     val habitSpecies by remember(context) { context.observeHabitPlantSpecies() }.collectAsState(remember(context) { context.allHabitPlantSpecies() })
     val plantOrder by remember(context) { context.observeGardenPlantOrder() }.collectAsState(remember(context) { context.gardenPlantOrder() })
+    val customPetName by remember(context) { context.observeCompanionCustomName() }.collectAsState(remember(context) { context.companionCustomName() })
+    val bondXp by remember(context) { context.observeCompanionBondXp() }.collectAsState(remember(context) { context.companionBondXp() })
+    val giftCollected by remember(context, today) { context.observeDailyGiftCollected(today) }.collectAsState(remember(context, today) { context.dailyGiftCollected(today) })
     var audioEnabled by remember { mutableStateOf(context.gardenAudioEnabled()) }
     var careCount by remember(today) { mutableIntStateOf(context.gardenCareCountToday(today)) }
+    var careActionSeq by remember { mutableIntStateOf(0) }
+    var careActionTrigger by remember { mutableStateOf<Pair<GardenCareAction, Int>?>(null) }
     var onlyPending by rememberSaveable { mutableStateOf(false) }
     var gallery by rememberSaveable { mutableStateOf(false) }
     var customizing by rememberSaveable { mutableStateOf(false) }
+    var renamingPet by rememberSaveable { mutableStateOf(false) }
     var zenMode by rememberSaveable { mutableStateOf(false) }
     var bloomsExpanded by rememberSaveable { mutableStateOf(false) }
+    var plantCustomizerOpen by rememberSaveable { mutableStateOf(false) }
     val rawStatsList = remember(stats, plantOrder) {
         val list = stats.toList()
         if (plantOrder.isEmpty()) list
@@ -193,11 +210,15 @@ fun Garden(
     val effectiveBackdrop = style.backdrop.resolveForHour(java.time.LocalTime.now().hour)
     val isNightNow = effectiveBackdrop == GardenBackdrop.NIGHT
     val isRainNow = style.syncMoodWeather && (todayMood == Mood.LOW || todayMood == Mood.VERY_LOW)
-    val companionDisplayName = when {
-        style.companion == GardenCompanion.KITSUNE || (style.companion == GardenCompanion.NONE && GardenBloom.KITSUNE_SPIRIT in gardenState.blooms) -> "Kitsune"
-        style.companion != GardenCompanion.NONE -> style.companion.label
+    val activeCompanions = remember(style, gardenState.blooms) { style.activeCompanions(gardenState.blooms) }
+    val defaultCompanionName = when {
+        GardenCompanion.KITSUNE in activeCompanions -> "Kitsune"
+        activeCompanions.isNotEmpty() -> activeCompanions.first().label
         else -> "Tu estanque"
     }
+    val companionDisplayName = customPetName.ifBlank { defaultCompanionName }
+    val bondInfo = remember(bondXp) { computeCompanionBond(bondXp) }
+    val dailyEvent = remember(today) { dailyGardenEventForDay(today) }
     val tamagotchi = remember(wateredToday, activeToday.size, careCount, companionDisplayName, isNightNow) {
         computeTamagotchiStatus(wateredToday, activeToday.size, careCount, companionDisplayName, isNightNow)
     }
@@ -217,10 +238,36 @@ fun Garden(
         context.saveGardenAudioEnabled(next)
     }
 
+    fun triggerCare(action: GardenCareAction) {
+        if (action == GardenCareAction.COLLECT_GIFT) {
+            if (context.collectDailyGift(today)) {
+                careCount = context.incrementGardenCareToday(today)
+                careActionSeq++
+                careActionTrigger = action to careActionSeq
+            }
+            return
+        }
+        careCount = context.incrementGardenCareToday(today)
+        context.addCompanionBondXp(8, today, limitDailyCare = true)
+        careActionSeq++
+        careActionTrigger = action to careActionSeq
+    }
+
     var wateringHabitId by remember { mutableStateOf<Long?>(null) }
     var wateringSeq by remember { mutableIntStateOf(0) }
 
     if (gallery) StageGallery(style) { gallery = false }
+    if (renamingPet) {
+        RenameCompanionDialog(
+            currentName = customPetName,
+            fallbackName = defaultCompanionName,
+            onDismiss = { renamingPet = false },
+            onSave = {
+                context.saveCompanionCustomName(it)
+                renamingPet = false
+            },
+        )
+    }
     if (zenMode) {
         ZenGardenFullscreenDialog(
             stats = rawStatsList,
@@ -238,7 +285,14 @@ fun Garden(
         )
     }
     if (customizing) {
-        GardenCustomizerDialog(style, totalPoints, dismiss = { customizing = false }) { updated ->
+        GardenCustomizerSheet(
+            initial = style,
+            totalPoints = totalPoints,
+            unlockedBlooms = gardenState.blooms,
+            companionDisplayName = companionDisplayName,
+            onRenameCompanion = { renamingPet = true },
+            dismiss = { customizing = false },
+        ) { updated ->
             context.saveGardenStyle(updated)
             scope.launch { GardenWidget().updateAll(context) }
             customizing = false
@@ -248,11 +302,12 @@ fun Garden(
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = 680.dp).fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(11.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // 1. Clean, serene header with minimal visual noise
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -265,44 +320,79 @@ fun Garden(
                                     vacationPaused -> "De vacaciones · El jardín descansa contigo"
                                     allDoneToday -> "✨ Jardín en armonía hoy · Todo regado"
                                     activeToday.isNotEmpty() -> "Hoy: $wateredToday de ${activeToday.size} plantas regadas"
-                                    else -> "Toca una planta o el estanque japonés"
+                                    else -> "Tu santuario vivo de hábitos"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (allDoneToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (statsList.isEmpty()) {
-                            Button(add) { Text("Nuevo hábito") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (statsList.isEmpty()) {
+                                Button(
+                                    onClick = add,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 34.dp),
+                                ) {
+                                    Text("Nuevo hábito", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = { customizing = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 34.dp),
+                            ) {
+                                Text("Personalizar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        FilledTonalButton({ customizing = true }, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp),
-                            modifier = Modifier.heightIn(min = 34.dp)) {
-                            Text("Personalizar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton({ gallery = true }, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp),
-                            modifier = Modifier.heightIn(min = 34.dp)) {
-                            Text("Ver niveles", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    // Compact secondary links (clean & low visual weight)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            OutlinedButton(
+                                onClick = { gallery = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = Modifier.heightIn(min = 30.dp),
+                            ) {
+                                Text("Ver niveles", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            }
                         }
                         if (onBadges != null) {
-                            OutlinedButton(onBadges, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp),
-                                modifier = Modifier.heightIn(min = 34.dp)) {
-                                Text("🏆 ${gardenState.unlockedBadges}/${gardenState.totalBadges}", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                            item {
+                                OutlinedButton(
+                                    onClick = onBadges,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.heightIn(min = 30.dp),
+                                ) {
+                                    Text("🏆 ${gardenState.unlockedBadges}/${gardenState.totalBadges}", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                         if (onOpenMoment != null) {
-                            OutlinedButton(onOpenMoment, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp),
-                                modifier = Modifier.heightIn(min = 34.dp)) {
-                                Text("🫁 Respirar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                            item {
+                                OutlinedButton(
+                                    onClick = onOpenMoment,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.heightIn(min = 30.dp),
+                                ) {
+                                    Text("🫁 Respirar", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                        if (pendingTodayCount > 0) {
+                            item {
+                                FilterChip(
+                                    selected = onlyPending,
+                                    onClick = { onlyPending = !onlyPending },
+                                    modifier = Modifier.height(30.dp),
+                                    label = { Text("💧 Pendientes ($pendingTodayCount)", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                )
                             }
                         }
                     }
                 }
             }
 
+            // 2. Hero Living Ghibli Garden Sanctuary
             item {
                 JapaneseGardenScene(
                     stats = statsList,
@@ -324,6 +414,7 @@ fun Garden(
                         if (target != null) {
                             val delta = if (target.canConfirm) 0 else target.habit.effectiveStep
                             onWater(target.habit, delta)
+                            context.addCompanionBondXp(15, today, limitDailyCare = false)
                             wateringHabitId = id
                             wateringSeq++
                         }
@@ -334,7 +425,19 @@ fun Garden(
                     onOpenZenMode = { zenMode = true },
                     audioEnabled = audioEnabled,
                     onToggleAudio = ::toggleAudio,
-                    onCareInteraction = { careCount = context.incrementGardenCareToday(today) },
+                    onCareInteraction = {
+                        careCount = context.incrementGardenCareToday(today)
+                        context.addCompanionBondXp(8, today, limitDailyCare = true)
+                    },
+                    companionDisplayName = companionDisplayName,
+                    careActionTrigger = careActionTrigger,
+                    dailyEvent = dailyEvent,
+                    dailyGiftAvailable = !giftCollected,
+                    onCollectDailyGift = {
+                        if (context.collectDailyGift(today)) {
+                            careCount = context.incrementGardenCareToday(today)
+                        }
+                    },
                     onSharePostcard = {
                         runCatching {
                             val uri = GardenPostcardExporter.createPostcardUri(
@@ -356,93 +459,164 @@ fun Garden(
                 )
             }
 
-            // Tamagotchi Living Companion Mood Bar (compact & cozy!)
+            // 3. Direct Tactile Tamagotchi Care Action Bar!
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = { triggerCare(GardenCareAction.FEED_KOI) },
+                        modifier = Modifier.weight(1f).heightIn(min = 38.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    ) {
+                        Text("🐟 Alimentar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    }
+                    FilledTonalButton(
+                        onClick = { triggerCare(GardenCareAction.PET_COMPANION) },
+                        modifier = Modifier.weight(1f).heightIn(min = 38.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    ) {
+                        Text("💖 Acariciar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    }
+                    FilledTonalButton(
+                        onClick = { triggerCare(GardenCareAction.BREEZE_CHIME) },
+                        modifier = Modifier.weight(1f).heightIn(min = 38.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    ) {
+                        Text("🌸 Brisa", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    }
+                    if (!giftCollected) {
+                        Button(
+                            onClick = { triggerCare(GardenCareAction.COLLECT_GIFT) },
+                            modifier = Modifier.heightIn(min = 38.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text("${dailyEvent.emoji} Regalo", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            // 4. Unified Companion Bond + Daily Sanctuary Event Card (with tap-to-rename!)
             item {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(tamagotchi.emoji, style = MaterialTheme.typography.titleLarge)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(tamagotchi.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                                if (isNightNow) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(tamagotchi.emoji, style = MaterialTheme.typography.headlineSmall)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
                                     Text(
-                                        "· ${lunarPhase.label}",
+                                        tamagotchi.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "✏️",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.clickable { renamingPet = true },
+                                    )
+                                }
+                                Text(
+                                    "${bondInfo.emoji} Vínculo Nvl ${bondInfo.level} · ${bondInfo.title}" +
+                                        if (isNightNow) " · ${lunarPhase.label}" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                if (bondInfo.nextLevelXp != null) "${bondInfo.xp}/${bondInfo.nextLevelXp}" else "${bondInfo.xp} ★",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { bondInfo.progress },
+                            modifier = Modifier.fillMaxWidth().height(5.dp),
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            drawStopIndicator = {},
+                        )
+                        // Compact single-row sanctuary pulse: today's event + Journal weather + Capsules
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            item {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
+                                ) {
+                                    Text(
+                                        "${dailyEvent.emoji} Hoy: ${dailyEvent.title}",
+                                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
                                     )
                                 }
                             }
-                            Text(
-                                tamagotchi.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            LinearProgressIndicator(
-                                progress = { tamagotchi.happiness },
-                                modifier = Modifier.fillMaxWidth().height(5.dp),
-                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                drawStopIndicator = {},
-                            )
-                        }
-                        if (pendingTodayCount > 0) {
-                            FilterChip(
-                                selected = onlyPending,
-                                onClick = { onlyPending = !onlyPending },
-                                label = { Text("💧 $pendingTodayCount", maxLines = 1, softWrap = false) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Live app-integration strip: Diario mood weather + Time Capsules shortcut
-            if (!moodLocked && (onOpenJournal != null || (readyCapsules > 0 && onOpenCapsules != null))) {
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (onOpenJournal != null) {
-                            item {
-                                val label = when (todayMood) {
-                                    Mood.GREAT -> "😄 Clima radiante · Diario"
-                                    Mood.GOOD -> "🙂 Brisa serena · Diario"
-                                    Mood.NEUTRAL -> "😐 Tarde tranquila · Diario"
-                                    Mood.LOW -> "🌧️ Lluvia zen suave · Diario"
-                                    Mood.VERY_LOW -> "🌧️ Lluvia tranquila · Diario"
-                                    null -> "🌤️ Registrar ánimo de hoy"
-                                }
-                                AssistChip(
-                                    onClick = onOpenJournal,
-                                    label = { Text(label, maxLines = 1, softWrap = false) },
-                                )
-                            }
-                        }
-                        if (onOpenCapsules != null && (readyCapsules > 0 || sealedCapsules > 0)) {
-                            item {
-                                AssistChip(
-                                    onClick = onOpenCapsules,
-                                    label = {
+                            if (!moodLocked && onOpenJournal != null) {
+                                item {
+                                    val moodLabel = when (todayMood) {
+                                        Mood.GREAT -> "😄 Radiante"
+                                        Mood.GOOD -> "🙂 Serena"
+                                        Mood.NEUTRAL -> "😐 Tranquila"
+                                        Mood.LOW, Mood.VERY_LOW -> "🌧️ Lluvia zen"
+                                        null -> "🌤️ Ánimo"
+                                    }
+                                    Surface(
+                                        onClick = onOpenJournal,
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ) {
                                         Text(
-                                            if (readyCapsules > 0) "💌 $readyCapsules cápsula lista"
-                                            else "🎁 $sealedCapsules en el jardín",
+                                            moodLabel,
+                                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1,
-                                            softWrap = false,
                                         )
-                                    },
-                                )
+                                    }
+                                }
+                            }
+                            if (onOpenCapsules != null && (readyCapsules > 0 || sealedCapsules > 0)) {
+                                item {
+                                    Surface(
+                                        onClick = onOpenCapsules,
+                                        shape = CircleShape,
+                                        color = if (readyCapsules > 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ) {
+                                        Text(
+                                            if (readyCapsules > 0) "💌 $readyCapsules lista" else "🎁 $sealedCapsules",
+                                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
+            // 5. Plant Selector & Spotlight Card (species/order tucked neatly behind toggle to stay uncluttered!)
             if (statsList.size > 1) {
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -491,7 +665,7 @@ fun Garden(
                                 RealisticPlantPreview(
                                     stage = plant.stage,
                                     style = style,
-                                    modifier = Modifier.size(76.dp),
+                                    modifier = Modifier.size(72.dp),
                                     habitSpecies = resolvedSpecies,
                                     habitColor = accent,
                                 )
@@ -504,14 +678,11 @@ fun Garden(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        "Nivel ${plant.stage.ordinal + 1} · ${plant.stage.label}",
-                                        style = MaterialTheme.typography.labelLarge,
+                                        "Nivel ${plant.stage.ordinal + 1} · ${plant.stage.label} · ${resolvedSpecies.emoji} ${resolvedSpecies.label}",
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    val balance = if (plant.lost > 0) " (${plant.points + plant.lost} − ${plant.lost})" else ""
-                                    Text(
-                                        "${plant.points} ${if (plant.points == 1) "punto" else "puntos"}$balance",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     LinearProgressIndicator(
                                         progress = { plant.progress },
@@ -521,10 +692,11 @@ fun Garden(
                                         drawStopIndicator = {},
                                     )
                                     val next = plant.next
+                                    val balance = if (plant.lost > 0) " (${plant.points + plant.lost} − ${plant.lost})" else ""
                                     Text(
-                                        when {
+                                        "${plant.points} pts$balance · " + when {
                                             next == null -> "En plena floración"
-                                            next.threshold == 1 -> "Brote al primer punto"
+                                            next.threshold == 1 -> "Brote al 1.er pt"
                                             else -> "${next.label} a los ${next.threshold} pts"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
@@ -544,6 +716,7 @@ fun Garden(
                                         Button(
                                             onClick = {
                                                 onWater(habit, 0)
+                                                context.addCompanionBondXp(15, today, limitDailyCare = false)
                                                 wateringHabitId = habit.id
                                                 wateringSeq++
                                             },
@@ -579,6 +752,7 @@ fun Garden(
                                             Button(
                                                 onClick = {
                                                     onWater(habit, 1)
+                                                    context.addCompanionBondXp(15, today, limitDailyCare = false)
                                                     wateringHabitId = habit.id
                                                     wateringSeq++
                                                 },
@@ -591,56 +765,64 @@ fun Garden(
                                     }
                                 }
                                 OutlinedButton(
-                                    onClick = { open(habit.id) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    onClick = { plantCustomizerOpen = !plantCustomizerOpen },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                 ) {
-                                    Text("Historial →", maxLines = 1, softWrap = false)
+                                    Text(if (plantCustomizerOpen) "🌱 Cerrar" else "🌱 Especie", maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = { open(habit.id) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    Text("Historial", maxLines = 1, softWrap = false)
                                 }
                             }
-                            HorizontalDivider()
-                            val currentIdx = rawStatsList.indexOfFirst { it.progress.habit.id == habit.id }
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        "🌱 Especie (${resolvedSpecies.emoji} ${resolvedSpecies.label})",
-                                        Modifier.weight(1f),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    if (rawStatsList.size > 1 && currentIdx >= 0) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            OutlinedButton(
-                                                enabled = currentIdx > 0,
-                                                onClick = {
-                                                    val ids = rawStatsList.map { it.progress.habit.id }.toMutableList()
-                                                    val moved = ids.removeAt(currentIdx)
-                                                    ids.add(currentIdx - 1, moved)
-                                                    context.saveGardenPlantOrder(ids)
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                modifier = Modifier.heightIn(min = 28.dp),
-                                            ) { Text("◀", style = MaterialTheme.typography.labelSmall) }
-                                            OutlinedButton(
-                                                enabled = currentIdx < rawStatsList.lastIndex,
-                                                onClick = {
-                                                    val ids = rawStatsList.map { it.progress.habit.id }.toMutableList()
-                                                    val moved = ids.removeAt(currentIdx)
-                                                    ids.add(currentIdx + 1, moved)
-                                                    context.saveGardenPlantOrder(ids)
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                modifier = Modifier.heightIn(min = 28.dp),
-                                            ) { Text("▶", style = MaterialTheme.typography.labelSmall) }
+                            if (plantCustomizerOpen) {
+                                HorizontalDivider()
+                                val currentIdx = rawStatsList.indexOfFirst { it.progress.habit.id == habit.id }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "Especie y posición en el jardín",
+                                            Modifier.weight(1f),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (rawStatsList.size > 1 && currentIdx >= 0) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                OutlinedButton(
+                                                    enabled = currentIdx > 0,
+                                                    onClick = {
+                                                        val ids = rawStatsList.map { it.progress.habit.id }.toMutableList()
+                                                        val moved = ids.removeAt(currentIdx)
+                                                        ids.add(currentIdx - 1, moved)
+                                                        context.saveGardenPlantOrder(ids)
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.heightIn(min = 28.dp),
+                                                ) { Text("◀", style = MaterialTheme.typography.labelSmall) }
+                                                OutlinedButton(
+                                                    enabled = currentIdx < rawStatsList.lastIndex,
+                                                    onClick = {
+                                                        val ids = rawStatsList.map { it.progress.habit.id }.toMutableList()
+                                                        val moved = ids.removeAt(currentIdx)
+                                                        ids.add(currentIdx + 1, moved)
+                                                        context.saveGardenPlantOrder(ids)
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.heightIn(min = 28.dp),
+                                                ) { Text("▶", style = MaterialTheme.typography.labelSmall) }
+                                            }
                                         }
                                     }
-                                }
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(HabitPlantSpecies.entries) { sp ->
-                                        FilterChip(
-                                            selected = selectedSpeciesPref == sp,
-                                            onClick = { context.saveHabitPlantSpecies(habit.id, sp) },
-                                            label = { Text("${sp.emoji} ${sp.label}", maxLines = 1, softWrap = false) },
-                                        )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(HabitPlantSpecies.entries) { sp ->
+                                            FilterChip(
+                                                selected = selectedSpeciesPref == sp,
+                                                onClick = { context.saveHabitPlantSpecies(habit.id, sp) },
+                                                label = { Text("${sp.emoji} ${sp.label}", maxLines = 1, softWrap = false) },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -649,6 +831,7 @@ fun Garden(
                 }
             }
 
+            // 6. Interactive Sanctuary Blooms Card (tap any unlocked bloom to show/hide it in the scene!)
             item {
                 Card(
                     shape = RoundedCornerShape(22.dp),
@@ -667,7 +850,7 @@ fun Garden(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    "${gardenState.blooms.size} de ${GardenBloom.entries.size} elementos activos · ${gardenState.koiCount} koi en el estanque",
+                                    "${gardenState.blooms.size} de ${GardenBloom.entries.size} desbloqueados · Toca uno para mostrar u ocultar",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -681,17 +864,33 @@ fun Garden(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             GardenBloom.entries.forEach { bloom ->
-                                val active = bloom in gardenState.blooms
+                                val unlocked = bloom in gardenState.blooms
+                                val visible = unlocked && bloom !in style.hiddenBlooms
                                 Surface(
                                     shape = CircleShape,
-                                    color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                    modifier = Modifier.alpha(if (active) 1f else 0.65f),
+                                    color = when {
+                                        visible -> MaterialTheme.colorScheme.primaryContainer
+                                        unlocked -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                    },
+                                    modifier = Modifier
+                                        .alpha(if (visible) 1f else 0.65f)
+                                        .then(
+                                            if (unlocked) Modifier.clickable {
+                                                val nextHidden = if (bloom in style.hiddenBlooms) style.hiddenBlooms - bloom else style.hiddenBlooms + bloom
+                                                context.saveGardenStyle(style.copy(hiddenBlooms = nextHidden))
+                                            } else Modifier,
+                                        ),
                                 ) {
                                     Text(
-                                        "${if (active) bloom.emoji else "🔒"} ${bloom.title}",
+                                        when {
+                                            visible -> "${bloom.emoji} ${bloom.title}"
+                                            unlocked -> "👁️ ${bloom.title}"
+                                            else -> "🔒 ${bloom.title}"
+                                        },
                                         Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (visible) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                     )
                                 }
@@ -700,13 +899,14 @@ fun Garden(
                         if (bloomsExpanded) {
                             HorizontalDivider()
                             GardenBloom.entries.forEach { bloom ->
-                                val active = bloom in gardenState.blooms
+                                val unlocked = bloom in gardenState.blooms
+                                val hidden = bloom in style.hiddenBlooms
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Text(if (active) bloom.emoji else "🔒", style = MaterialTheme.typography.titleMedium)
+                                    Text(if (unlocked) bloom.emoji else "🔒", style = MaterialTheme.typography.titleMedium)
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             bloom.title,
@@ -714,9 +914,13 @@ fun Garden(
                                             fontWeight = FontWeight.Bold,
                                         )
                                         Text(
-                                            if (active) "Floreciendo en tu jardín" else "Cómo desbloquear: ${bloom.unlockHint}",
+                                            when {
+                                                unlocked && hidden -> "Oculto en la escena (toca arriba para mostrar)"
+                                                unlocked -> "Floreciendo en tu jardín"
+                                                else -> "Cómo desbloquear: ${bloom.unlockHint}"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (unlocked && !hidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
@@ -727,18 +931,53 @@ fun Garden(
             }
 
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Cómo funciona el jardín", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        "Cada objetivo cumplido suma 1 punto y cada 3 incumplimientos restan 1 punto a esa planta (nunca bajas de cero). Toca el agua (o doble toque para alimentar a los koi), sacude el cerezo, enciende la linterna Tōrō o acaricia a tu acompañante.",
-                        style = MaterialTheme.typography.bodySmall,
+                        "Cada objetivo cumplido suma +1 pt · 3 fallos restan 1",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    TextButton(add) { Text("+ Plantar otro hábito") }
+                    TextButton(add) { Text("+ Plantar hábito", maxLines = 1, softWrap = false) }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun RenameCompanionDialog(
+    currentName: String,
+    fallbackName: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var text by remember(currentName) { mutableStateOf(currentName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Nombre de tu compañero") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Ponle un nombre cariñoso (ej. Mochi, Inari, Sora) o déjalo vacío para usar «$fallbackName».",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.take(20) },
+                    singleLine = true,
+                    placeholder = { Text(fallbackName) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = { Button({ onSave(text) }) { Text("Guardar") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancelar") } },
+    )
 }
 
 @Composable
@@ -761,67 +1000,166 @@ private fun StageGallery(style: GardenStyle, close: () -> Unit) {
     }, confirmButton = { TextButton(close) { Text("Cerrar") } })
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun GardenCustomizerDialog(
+private fun GardenCustomizerSheet(
     initial: GardenStyle,
     totalPoints: Int,
+    unlockedBlooms: Set<GardenBloom>,
+    companionDisplayName: String,
+    onRenameCompanion: () -> Unit,
     dismiss: () -> Unit,
     save: (GardenStyle) -> Unit,
 ) {
     var draft by remember(initial) { mutableStateOf(initial) }
-    AlertDialog(
+    var tab by rememberSaveable { mutableIntStateOf(0) } // 0 = Mundo, 1 = Vida, 2 = Detalles
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
         onDismissRequest = dismiss,
-        title = { Text("Personalizar jardín") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                GhibliMiniPreview(draft)
-                Text(
-                    "$totalPoints ${if (totalPoints == 1) "punto acumulado" else "puntos acumulados"} · Los estilos se desbloquean al sumar objetivos.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                StyleSection("Estación", GardenSeason.entries, draft.season, totalPoints, { it.label }, { it.requiredPoints }) {
-                    draft = draft.copy(season = it)
+        sheetState = sheetState,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Personalizar jardín", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        "$totalPoints ${if (totalPoints == 1) "punto acumulado" else "puntos acumulados"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                StyleSection("Hora del día", GardenBackdrop.entries, draft.backdrop, totalPoints, { it.label }, { it.requiredPoints }) {
-                    draft = draft.copy(backdrop = it)
-                }
-                StyleSection("Estructura zen", GardenStructure.entries, draft.structure, totalPoints, { it.label }, { it.requiredPoints }) {
-                    draft = draft.copy(structure = it)
-                }
-                StyleSection("Compañero del jardín", GardenCompanion.entries, draft.companion, totalPoints, { it.label }, { it.requiredPoints }) {
-                    draft = draft.copy(companion = it)
-                }
-                StyleSection("Tono de flora", PlantSpecies.entries, draft.species, totalPoints, { it.label }, { it.requiredPoints }) {
-                    draft = draft.copy(species = it)
-                }
-                StyleSection("Borde del jardín", PotStyle.entries, draft.pot, totalPoints, { it.label }, { it.requiredPoints }) {
-                    draft = draft.copy(pot = it)
-                }
-                StyleSection("Atmósfera mágica", GardenDecor.entries, draft.decor, totalPoints, { it.label }, { it.requiredPoints }) {
-                    draft = draft.copy(decor = it)
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Clima según mi diario", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Días difíciles traen una lluvia zen suave; días geniales suman sol y destellos.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(draft.syncMoodWeather, { draft = draft.copy(syncMoodWeather = it) })
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(dismiss) { Text("Cancelar") }
+                    Button({ save(draft) }) { Text("Aplicar") }
                 }
             }
-        },
-        confirmButton = { Button({ save(draft) }) { Text("Aplicar") } },
-        dismissButton = { TextButton(dismiss) { Text("Cancelar") } },
-    )
+
+            GhibliMiniPreview(draft, modifier = Modifier.fillMaxWidth().height(138.dp))
+
+            // 3 clean tabs so the customizer is never an overwhelming scroll wall!
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("🌍 Mundo", "🦊 Vida", "✨ Detalles").forEachIndexed { idx, label ->
+                    FilterChip(
+                        selected = tab == idx,
+                        onClick = { tab = idx },
+                        modifier = Modifier.weight(1f),
+                        label = {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                Text(label, maxLines = 1, softWrap = false)
+                            }
+                        },
+                    )
+                }
+            }
+
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 310.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (tab) {
+                    0 -> {
+                        StyleSection("Estación", GardenSeason.entries, draft.season, totalPoints, { it.label }, { it.requiredPoints }) {
+                            draft = draft.copy(season = it)
+                        }
+                        StyleSection("Hora del día", GardenBackdrop.entries, draft.backdrop, totalPoints, { it.label }, { it.requiredPoints }) {
+                            draft = draft.copy(backdrop = it)
+                        }
+                        StyleSection("Estructura zen", GardenStructure.entries, draft.structure, totalPoints, { it.label }, { it.requiredPoints }) {
+                            draft = draft.copy(structure = it)
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Clima según mi diario", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Días difíciles traen lluvia zen suave; días geniales suman sol y destellos.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(draft.syncMoodWeather, { draft = draft.copy(syncMoodWeather = it) })
+                        }
+                    }
+                    1 -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Nombre del compañero", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(companionDisplayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(onRenameCompanion) { Text("✏️ Renombrar") }
+                            }
+                        }
+                        StyleSection("Compañero principal", GardenCompanion.entries, draft.companion, totalPoints, { it.label }, { it.requiredPoints }) {
+                            draft = draft.copy(companion = it)
+                        }
+                        StyleSection(
+                            "2.º compañero simultáneo",
+                            GardenCompanion.entries.filter { it == GardenCompanion.NONE || it != draft.companion },
+                            if (draft.secondaryCompanion == draft.companion) GardenCompanion.NONE else draft.secondaryCompanion,
+                            totalPoints,
+                            { if (it == GardenCompanion.NONE) "Solo el principal" else it.label },
+                            { it.requiredPoints },
+                        ) {
+                            draft = draft.copy(secondaryCompanion = it)
+                        }
+                    }
+                    else -> {
+                        StyleSection("Tono de flora", PlantSpecies.entries, draft.species, totalPoints, { it.label }, { it.requiredPoints }) {
+                            draft = draft.copy(species = it)
+                        }
+                        StyleSection("Borde de las plantas", PotStyle.entries, draft.pot, totalPoints, { it.label }, { it.requiredPoints }) {
+                            draft = draft.copy(pot = it)
+                        }
+                        StyleSection("Atmósfera mágica", GardenDecor.entries, draft.decor, totalPoints, { it.label }, { it.requiredPoints }) {
+                            draft = draft.copy(decor = it)
+                        }
+                        if (unlockedBlooms.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Elementos desbloqueados visibles", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    unlockedBlooms.forEach { bloom ->
+                                        val visible = bloom !in draft.hiddenBlooms
+                                        FilterChip(
+                                            selected = visible,
+                                            onClick = {
+                                                val next = if (visible) draft.hiddenBlooms + bloom else draft.hiddenBlooms - bloom
+                                                draft = draft.copy(hiddenBlooms = next)
+                                            },
+                                            label = { Text("${bloom.emoji} ${bloom.title}") },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

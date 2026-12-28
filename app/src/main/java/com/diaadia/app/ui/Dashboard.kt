@@ -1,10 +1,23 @@
 package com.diaadia.app.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Favorite
@@ -31,9 +44,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.diaadia.app.data.GoalType
 import com.diaadia.app.data.TrackingMode
+import com.diaadia.app.data.paused
 import com.diaadia.app.logic.HabitStats
+import com.diaadia.app.logic.Periods
 import com.diaadia.app.logic.cardioSummary
 import com.diaadia.app.logic.comparePeriods
+import com.diaadia.app.logic.dayMet
 import com.diaadia.app.logic.formatDurationMinutes
 import com.diaadia.app.logic.formatMinuteOfDay
 import com.diaadia.app.logic.formatPace
@@ -93,12 +109,15 @@ fun TodayHeader(
     onAdd: () -> Unit,
     heroAvatar: String = "🧙",
     heroLevel: Int = 1,
+    heroXpProgress: Float = 0f,
     onOpenHero: (() -> Unit)? = null,
+    onBrowseTemplates: (() -> Unit)? = null,
 ) {
+    val palette = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -114,17 +133,37 @@ fun TodayHeader(
                     Surface(
                         onClick = onOpenHero,
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = palette.primaryContainer,
+                        contentColor = palette.onPrimaryContainer,
                     ) {
-                        Text(
-                            "$heroAvatar Nvl $heroLevel",
-                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        Column(
+                            Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                "$heroAvatar Nvl $heroLevel",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Box(
+                                Modifier
+                                    .width(48.dp)
+                                    .height(2.5.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.onPrimaryContainer.copy(alpha = 0.18f)),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(heroXpProgress.coerceIn(0.06f, 1f))
+                                        .clip(CircleShape)
+                                        .background(palette.primary),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -132,12 +171,24 @@ fun TodayHeader(
             Text(
                 date.replaceFirstChar { it.uppercase() },
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = palette.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Button(onClick = onAdd, contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp)) {
+        if (onBrowseTemplates != null) {
+            Surface(
+                onClick = onBrowseTemplates,
+                shape = CircleShape,
+                color = palette.surfaceContainerHigh,
+                modifier = Modifier.size(38.dp).semantics { contentDescription = "Catálogo de plantillas" },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("📚", fontSize = 16.sp)
+                }
+            }
+        }
+        Button(onClick = onAdd, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
             Icon(Icons.Default.Add, null, Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))
             Text("Nuevo hábito", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -146,46 +197,151 @@ fun TodayHeader(
 }
 
 @Composable
-fun DailySummary(today: Long, stats: Collection<HabitStats>) {
+fun DailySummary(
+    today: Long,
+    stats: Collection<HabitStats>,
+    bestActiveStreak: Int = 0,
+    gardenGiftReady: Boolean = false,
+    onOpenGarden: (() -> Unit)? = null,
+) {
     val done = stats.count { it.progress.doneToday }
+    val allDone = stats.isNotEmpty() && done == stats.size
     val ratio = if (stats.isEmpty()) 0f else done.toFloat() / stats.size
     val progress by animateFloatAsState(ratio, tween(450), label = "Progreso diario")
     val palette = LocalAppearance.current.palette
-    val highlight = palette.soft
+    val onPrimary = palette.onPrimary
     val greeting = when (LocalTime.now().hour) {
         in 6..11 -> "Buenos días"
         in 12..19 -> "Buenas tardes"
         else -> "Buenas noches"
     }
-    Surface(shape = RoundedCornerShape(22.dp), color = palette.primary, contentColor = palette.onPrimary) {
+    val celebrationPhase = if (allDone) {
+        rememberInfiniteTransition(label = "PerfectDay").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
+            label = "SparklePhase",
+        ).value
+    } else 0f
+
+    Surface(shape = RoundedCornerShape(22.dp), color = palette.primary, contentColor = onPrimary) {
         Box {
             Canvas(Modifier.matchParentSize()) {
                 val base = Offset(size.width, size.height)
                 for (angle in listOf(-22f, 18f, 60f)) {
                     rotate(angle, base) {
-                        drawOval(Color.White.copy(alpha = 0.06f), base - Offset(94.dp.toPx(), 22.dp.toPx()),
+                        drawOval(onPrimary.copy(alpha = 0.06f), base - Offset(94.dp.toPx(), 22.dp.toPx()),
                             Size(98.dp.toPx(), 44.dp.toPx()))
                     }
                 }
-            }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (stats.isNotEmpty()) Box(contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(56.dp),
-                        color = highlight, trackColor = palette.onPrimary.copy(alpha = 0.18f), strokeWidth = 6.dp,
-                        strokeCap = StrokeCap.Round)
-                    Text("${(ratio * 100).roundToInt()}%", style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                // Living subtle floating petals & twinkling sparkles on 100% Perfect Day!
+                if (allDone) {
+                    val w = size.width
+                    val h = size.height
+                    for (i in 0 until 7) {
+                        val t = (celebrationPhase + i * 0.143f) % 1f
+                        val px = w * (0.15f + ((i * 17) % 78) / 100f) + sin(t * 2.0 * PI + i).toFloat() * 10.dp.toPx()
+                        val py = h * (1.05f - t * 1.15f)
+                        val alpha = sin(t * PI).toFloat().coerceIn(0f, 1f) * 0.34f
+                        if (i % 2 == 0) {
+                            rotate(t * 180f + i * 40f, Offset(px, py)) {
+                                drawOval(
+                                    onPrimary.copy(alpha = alpha),
+                                    Offset(px - 4.dp.toPx(), py - 2.dp.toPx()),
+                                    Size(8.dp.toPx(), 4.dp.toPx()),
+                                )
+                            }
+                        } else {
+                            drawCircle(onPrimary.copy(alpha = alpha * 1.1f), 2.2.dp.toPx(), Offset(px, py))
+                        }
+                    }
                 }
-                Column(Modifier.weight(1f)) {
-                    Text(greeting, color = highlight, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                    Text(when {
-                        stats.isEmpty() -> "A tu ritmo"
-                        done == stats.size -> "¡Todo listo!"
-                        else -> "$done de ${stats.size} ${if (stats.size == 1) "hábito" else "hábitos"}"
-                    }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(2.dp))
-                    Text(personalizedDailyMessage(today, stats), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (stats.isNotEmpty()) Box(contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.size(52.dp),
+                        color = onPrimary,
+                        trackColor = onPrimary.copy(alpha = 0.22f),
+                        strokeWidth = 5.5.dp,
+                        strokeCap = StrokeCap.Round,
+                    )
+                    Text(
+                        "${(ratio * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = onPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            greeting,
+                            color = onPrimary.copy(alpha = 0.82f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                        )
+                        if (bestActiveStreak >= 2) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = onPrimary.copy(alpha = 0.16f),
+                                contentColor = onPrimary,
+                            ) {
+                                Text(
+                                    "🔥 $bestActiveStreak d",
+                                    Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        if (onOpenGarden != null && (gardenGiftReady || allDone)) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = onPrimary.copy(alpha = 0.20f),
+                                contentColor = onPrimary,
+                                modifier = Modifier.clickable(onClick = onOpenGarden),
+                            ) {
+                                Text(
+                                    if (gardenGiftReady) "✨ Regalo en jardín" else "🌿 Jardín en armonía",
+                                    Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        when {
+                            stats.isEmpty() -> "A tu ritmo"
+                            allDone -> "¡Todo listo!"
+                            else -> "$done de ${stats.size} ${if (stats.size == 1) "hábito" else "hábitos"}"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = onPrimary,
+                    )
+                    Text(
+                        personalizedDailyMessage(today, stats),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = onPrimary.copy(alpha = 0.90f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -193,6 +349,12 @@ fun DailySummary(today: Long, stats: Collection<HabitStats>) {
 }
 
 enum class StatsTab(val label: String) { HABITS("Hábitos"), CALENDAR("Mes"), MOOD("Ánimo"), COMPARE("Comparar") }
+
+enum class StatsPeriod(val days: Int, val label: String) {
+    DAYS_7(7, "7 días"),
+    DAYS_30(30, "30 días"),
+    DAYS_90(90, "90 días"),
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -202,11 +364,12 @@ fun OverviewHeader(
     stats: Collection<HabitStats>,
     tab: StatsTab,
     selectTab: (StatsTab) -> Unit,
-    longPeriod: Boolean,
-    select: (Boolean) -> Unit,
+    period: StatsPeriod,
+    selectPeriod: (StatsPeriod) -> Unit,
     heroAvatar: String = "🧙",
     heroLevel: Int = 1,
     onOpenHero: (() -> Unit)? = null,
+    onExportPdf: (() -> Unit)? = null,
 ) {
     var legend by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -229,7 +392,20 @@ fun OverviewHeader(
                 }
             }
         }
-        WeeklySummaryButton(vm, today, stats)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                WeeklySummaryButton(vm, today, stats)
+            }
+            if (onExportPdf != null) {
+                FilledTonalButton(
+                    onClick = onExportPdf,
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                ) {
+                    Text("📄 PDF", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
         SecondaryTabRow(
             selectedTabIndex = tab.ordinal,
             containerColor = Color.Transparent,
@@ -254,23 +430,332 @@ fun OverviewHeader(
         if (tab == StatsTab.COMPARE || tab == StatsTab.CALENDAR) return@Column
         FlowRow(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            FilterChip(!longPeriod, { select(false) }, label = { Text("7 días", maxLines = 1, softWrap = false) },
-                modifier = Modifier.align(Alignment.CenterVertically))
-            FilterChip(longPeriod, { select(true) }, label = { Text("30 días", maxLines = 1, softWrap = false) },
-                modifier = Modifier.align(Alignment.CenterVertically))
+            StatsPeriod.entries.forEach { option ->
+                FilterChip(
+                    selected = period == option,
+                    onClick = { selectPeriod(option) },
+                    label = { Text(option.label, maxLines = 1, softWrap = false) },
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            }
             TextButton({ legend = !legend }, modifier = Modifier.align(Alignment.CenterVertically)) {
                 Text(if (legend) "Ocultar leyenda" else "Leyenda", maxLines = 1, softWrap = false)
             }
         }
-        if (tab == StatsTab.HABITS) {
-            val days = stats.flatMap { it.counts.keys }.distinct().size
-            Text("Histórico: $days ${if (days == 1) "día" else "días"} con registros",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
         if (legend) StatsLegend(tab == StatsTab.MOOD)
+    }
+}
+
+@Composable
+fun ExecutiveStatsCard(
+    stats: Collection<HabitStats>,
+    today: Long,
+    period: StatsPeriod,
+) {
+    if (stats.isEmpty()) return
+    val palette = MaterialTheme.colorScheme
+    val startDay = today - period.days + 1L
+
+    val summary = remember(stats, today, period) {
+        var totalWins = 0
+        var totalAssessed = 0
+        var perfectDays = 0
+        var bestCurrentStreak = 0
+        var bestEverStreak = 0
+        val dowWins = IntArray(7)
+        val dowTotal = IntArray(7)
+
+        stats.forEach { st ->
+            bestCurrentStreak = maxOf(bestCurrentStreak, st.currentStreak)
+            bestEverStreak = maxOf(bestEverStreak, st.bestStreak)
+        }
+        for (d in startDay..today) {
+            var dayActive = 0
+            var dayWins = 0
+            val dowIdx = LocalDate.ofEpochDay(d).dayOfWeek.value - 1
+            stats.forEach { st ->
+                val h = st.progress.habit
+                val firstDay = minOf(h.createdAt, st.counts.keys.minOrNull() ?: h.createdAt)
+                if (d >= firstDay && !h.isPausedOn(d) && h.isScheduledOn(d) && !st.vacations.paused(d)) {
+                    val count = st.counts[d]
+                    val met = d in st.skippedDays || d in st.frozenDays || h.dayMet(d, count)
+                    // Include today only when already met or logged so open days don't artificially drag down score
+                    if (d < today || met || count != null) {
+                        dayActive++
+                        totalAssessed++
+                        dowTotal[dowIdx]++
+                        if (met) {
+                            dayWins++
+                            totalWins++
+                            dowWins[dowIdx]++
+                        }
+                    }
+                }
+            }
+            if (dayActive > 0 && dayWins == dayActive) perfectDays++
+        }
+        val pct = if (totalAssessed == 0) 0 else ((totalWins * 100f) / totalAssessed).roundToInt()
+        val dowRates = (0..6).map { i -> if (dowTotal[i] == 0) null else (dowWins[i].toFloat() / dowTotal[i]) }
+        val bestDow = dowRates.withIndex().filter { it.value != null }.maxByOrNull { it.value!! }
+        val worstDow = dowRates.withIndex().filter { it.value != null }.minByOrNull { it.value!! }
+        val todayDone = stats.count { it.progress.doneToday }
+        object {
+            val compliancePct = pct
+            val wins = totalWins
+            val perfect = perfectDays
+            val topStreak = maxOf(bestCurrentStreak, bestEverStreak)
+            val rates = dowRates
+            val bestDayIdx = bestDow?.index
+            val bestDayPct = bestDow?.value?.let { (it * 100f).roundToInt() }
+            val worstDayIdx = worstDow?.index
+            val worstDayPct = worstDow?.value?.let { (it * 100f).roundToInt() }
+            val doneTodayCount = todayDone
+        }
+    }
+
+    val dowShort = listOf("L", "M", "X", "J", "V", "S", "D")
+    val dowFull = listOf("lunes", "martes", "miércoles", "jueves", "viernes", "sábados", "domingos")
+    val animProgress by animateFloatAsState(summary.compliancePct / 100f, tween(450), label = "ExecPct")
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = palette.surfaceContainer),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        progress = { animProgress },
+                        modifier = Modifier.size(62.dp),
+                        color = palette.primary,
+                        trackColor = palette.surfaceContainerHighest,
+                        strokeWidth = 6.dp,
+                        strokeCap = StrokeCap.Round,
+                    )
+                    Text(
+                        "${summary.compliancePct}%",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.primary,
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Resumen global · ${period.label}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Hoy: ${summary.doneTodayCount}/${stats.size} cumplidos · ${stats.flatMap { it.counts.keys }.distinct().size} días históricos",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.onSurfaceVariant,
+                    )
+                }
+            }
+            // 3 crisp KPI tiles
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    Triple("🔥", "${summary.topStreak}d", "Mejor racha"),
+                    Triple("⭐", "${summary.perfect}", "Días perfectos"),
+                    Triple("✓", "${summary.wins}", "Cumplidos"),
+                ).forEach { (emoji, value, label) ->
+                    Surface(
+                        Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.surface,
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text("$emoji $value", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(label, style = MaterialTheme.typography.labelSmall, color = palette.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            // Weekday consistency mini bar chart (L..D)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Rendimiento por día de la semana",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    Modifier.fillMaxWidth().height(54.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    summary.rates.forEachIndexed { idx, rate ->
+                        val isBest = idx == summary.bestDayIdx && (summary.bestDayPct ?: 0) > 0
+                        val barFrac = (rate ?: 0f).coerceIn(0.08f, 1f)
+                        Column(
+                            Modifier.weight(1f).fillMaxHeight(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Bottom,
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(0.65f)
+                                    .weight(1f),
+                                contentAlignment = Alignment.BottomCenter,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .fillMaxHeight(if (rate == null) 0.10f else barFrac)
+                                        .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                                        .background(
+                                            when {
+                                                rate == null -> palette.surfaceContainerHighest
+                                                isBest -> palette.primary
+                                                else -> palette.primary.copy(alpha = 0.45f)
+                                            },
+                                        ),
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                dowShort[idx],
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isBest) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isBest) palette.primary else palette.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (summary.bestDayIdx != null && (summary.bestDayPct ?: 0) > 0) {
+                    val bestName = dowFull[summary.bestDayIdx]
+                    val worstPart = if (summary.worstDayIdx != null && summary.worstDayIdx != summary.bestDayIdx &&
+                        (summary.bestDayPct ?: 0) - (summary.worstDayPct ?: 0) >= 15
+                    ) " · Los ${dowFull[summary.worstDayIdx]} cuestan más (${summary.worstDayPct}%)" else ""
+                    Text(
+                        "🌟 Los $bestName son tu mejor día (${summary.bestDayPct}%)$worstPart",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.primary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ConsistencyHeatmapCard(
+    stats: Collection<HabitStats>,
+    today: Long,
+) {
+    if (stats.isEmpty()) return
+    val palette = MaterialTheme.colorScheme
+    val weeks = 12
+    val thisMonday = com.diaadia.app.logic.monday(today)
+    val startMonday = thisMonday - (weeks - 1) * 7L
+
+    val grid = remember(stats, today) {
+        var activeDays = 0
+        val ratios = Array(weeks) { w ->
+            FloatArray(7) { d ->
+                val day = startMonday + w * 7L + d
+                if (day > today) -1f
+                else {
+                    var active = 0
+                    var wins = 0
+                    stats.forEach { st ->
+                        val h = st.progress.habit
+                        val firstDay = minOf(h.createdAt, st.counts.keys.minOrNull() ?: h.createdAt)
+                        if (day >= firstDay && !h.isPausedOn(day) && h.isScheduledOn(day) && !st.vacations.paused(day)) {
+                            active++
+                            if (day in st.skippedDays || day in st.frozenDays || h.dayMet(day, st.counts[day])) {
+                                wins++
+                            }
+                        }
+                    }
+                    if (wins > 0) activeDays++
+                    if (active == 0) 0f else wins.toFloat() / active
+                }
+            }
+        }
+        ratios to activeDays
+    }
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = palette.surfaceContainer),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Mapa de consistencia · 12 semanas",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    if (grid.second == 1) "1 día activo" else "${grid.second} días activos",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            val dowLabels = listOf("L", "M", "X", "J", "V", "S", "D")
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                for (row in 0..6) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            dowLabels[row],
+                            Modifier.width(12.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.onSurfaceVariant,
+                        )
+                        for (col in 0 until weeks) {
+                            val r = grid.first[col][row]
+                            val cellColor = when {
+                                r < 0f -> Color.Transparent
+                                r == 0f -> palette.surfaceContainerHighest.copy(alpha = 0.7f)
+                                r < 0.45f -> palette.primary.copy(alpha = 0.28f)
+                                r < 0.85f -> palette.primary.copy(alpha = 0.62f)
+                                else -> palette.primary
+                            }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(3.5.dp))
+                                    .background(cellColor),
+                            )
+                        }
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Menos  ", style = MaterialTheme.typography.labelSmall, color = palette.onSurfaceVariant)
+                listOf(
+                    palette.surfaceContainerHighest.copy(alpha = 0.7f),
+                    palette.primary.copy(alpha = 0.28f),
+                    palette.primary.copy(alpha = 0.62f),
+                    palette.primary,
+                ).forEach { c ->
+                    Box(Modifier.padding(horizontal = 1.5.dp).size(10.dp).clip(RoundedCornerShape(2.5.dp)).background(c))
+                }
+                Text("  Más", style = MaterialTheme.typography.labelSmall, color = palette.onSurfaceVariant)
+            }
+        }
     }
 }
 
@@ -299,17 +784,28 @@ private fun StatsLegend(moodOverview: Boolean) {
 }
 
 @Composable
-fun OverviewCard(stats: HabitStats, today: Long, longPeriod: Boolean, open: () -> Unit) {
+fun OverviewCard(stats: HabitStats, today: Long, period: StatsPeriod, open: () -> Unit) {
     val habit = stats.progress.habit
     val weekly = habit.goalType == GoalType.WEEKLY
     val monthly = habit.goalType == GoalType.MONTHLY
-    val (recent, previous) = stats.comparePeriods(today, longPeriod)
-    val days = if (!longPeriod) 7 else if (weekly) 28 else 30
+    val longPeriod = period != StatsPeriod.DAYS_7
+    val (recent, previous) = remember(stats, today, period) {
+        if (period == StatsPeriod.DAYS_90) {
+            stats.comparePeriods(Periods(previous = (today - 180)..(today - 91), recent = (today - 90)..(today - 1)))
+        } else {
+            stats.comparePeriods(today, longPeriod)
+        }
+    }
+    val days = when {
+        period == StatsPeriod.DAYS_90 -> 90
+        period == StatsPeriod.DAYS_30 -> if (weekly) 28 else 30
+        else -> 7
+    }
     val lastDay = if (weekly) com.diaadia.app.logic.monday(today) - 1 else today - 1
     Card(onClick = open, shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "${habit.emoji}  ${habit.name}",
                     Modifier.weight(1f),
@@ -318,6 +814,21 @@ fun OverviewCard(stats: HabitStats, today: Long, longPeriod: Boolean, open: () -
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (stats.progress.doneToday) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            "Hoy ✓",
+                            Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 Text(
                     recent.percent?.let { "$it %" } ?: "—",
                     color = MaterialTheme.colorScheme.primary,
@@ -327,13 +838,21 @@ fun OverviewCard(stats: HabitStats, today: Long, longPeriod: Boolean, open: () -
                     softWrap = false,
                 )
             }
-            val period = when {
+            if (stats.currentStreak > 0 || stats.bestStreak > 0) {
+                Text(
+                    "🔥 Racha actual: ${stats.currentStreak} · Récord: ${stats.bestStreak}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            val periodLabel = when {
                 monthly -> "Meta mensual · ${stats.progress.value}/${habit.target} días este mes"
+                weekly && period == StatsPeriod.DAYS_90 -> "Últimos 90 días"
                 weekly && longPeriod -> "Últimas 4 semanas completas"
                 weekly -> "Semana pasada"
                 else -> "Últimos $days días hasta ayer"
             }
-            val result = if (monthly || recent.assessed == 0) period else "$period · ${recent.wins} de ${recent.assessed}"
+            val result = if (monthly || recent.assessed == 0) periodLabel else "$periodLabel · ${recent.wins} de ${recent.assessed}"
             Text(result, style = MaterialTheme.typography.bodyMedium)
             val now = recent.percent
             val before = previous.percent
@@ -413,7 +932,7 @@ fun OverviewCard(stats: HabitStats, today: Long, longPeriod: Boolean, open: () -
                 }
             }
             SpendingSummary(stats, lastDay - days + 1..lastDay)
-            BarChart(stats, lastDay, days, Color(habit.color), showLabels = days == 7)
+            BarChart(stats, lastDay, minOf(days, 30), Color(habit.color), showLabels = days == 7)
             if (habit.goalType == GoalType.MAXIMUM) ReductionLegend()
             Text("Histórico: ${stats.percent?.let { "$it %" } ?: "sin datos"} · Ver calendario →",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
