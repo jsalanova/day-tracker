@@ -29,3 +29,13 @@ Aplicación Android de seguimiento de hábitos construida con **Kotlin**, **Jetp
 # Instalar APK debug
 ./gradlew installDebug
 ```
+
+## Publicar una nueva release (GitHub Actions)
+
+Al subir un tag semántico (`vX.Y.Z`), el workflow `.github/workflows/release.yml` ejecuta los tests unitarios, compila y firma el APK de release y crea la GitHub Release automáticamente (la app detecta las nuevas releases desde **Ajustes → Actualizaciones** y una vez al día al abrirla):
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
