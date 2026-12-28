@@ -1,0 +1,231 @@
+package com.diaadia.app.ui
+
+import android.app.Application
+import androidx.glance.appwidget.updateAll
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.diaadia.app.data.Habit
+import com.diaadia.app.data.EntryChange
+import com.diaadia.app.data.GoalType
+import com.diaadia.app.data.HabitRepository
+import com.diaadia.app.data.JournalEntry
+import com.diaadia.app.data.Mood
+import com.diaadia.app.data.PauseSession
+import com.diaadia.app.widget.GardenWidget
+import com.diaadia.app.data.Template
+import com.diaadia.app.logic.computeStats
+import com.diaadia.app.logic.Reminder
+import com.diaadia.app.widget.HabitWidget
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+class HabitViewModel(app: Application) : AndroidViewModel(app) {
+    internal val repo = HabitRepository.get(app)
+    private fun <T> kotlinx.coroutines.flow.Flow<List<T>>.state() =
+        stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val habits = repo.observeHabits().state()
+    val archivedHabits = repo.observeArchivedHabits().state()
+    val entries = repo.observeEntries().state()
+    val templates = repo.observeTemplates().state()
+    val journal = repo.observeJournal()
+    val vacations = repo.observeVacations().state()
+    val pauses = repo.observePauses()
+    val capsules = repo.observeCapsules().state()
+    fun saveCapsule(capsule: com.diaadia.app.data.TimeCapsule) = viewModelScope.launch {
+        repo.saveCapsule(capsule)
+        notices.emit(Notice("Cápsula guardada para tu yo futuro"))
+    }
+    fun openCapsule(id: Long) = viewModelScope.launch { repo.openCapsule(id, today()) }
+    fun deleteCapsule(id: Long) = viewModelScope.launch { repo.deleteCapsule(id) }
+    fun savePause(before: Mood?, after: Mood?) = viewModelScope.launch {
+        repo.savePause(PauseSession(day = today(), beforeMood = before, afterMood = after))
+    }
+    fun vacationUntil(end: Long?) = viewModelScope.launch {
+        repo.vacationUntil(end)
+        refreshWidget()
+    }
+    fun weeklyMoods(endExclusive: Long) = repo.observeMoods(endExclusive - 14, endExclusive - 1)
+    fun monthMoods(start: Long, end: Long) = repo.observeMoods(start, end)
+    fun moods(today: Long) = repo.observeMoods(LocalDate.ofEpochDay(today).withDayOfMonth(1).minusMonths(11).toEpochDay(), today)
+    data class Notice(val text: String, val change: EntryChange? = null, val celebrate: Boolean = false)
+    val notices = MutableSharedFlow<Notice>(extraBufferCapacity = 1)
+
+    fun today(): Long = LocalDate.now().toEpochDay()
+
+    fun change(habit: Habit, delta: Int, day: Long = today()) = viewModelScope.launch {
+        val edit = repo.change(habit.id, day, delta) ?: return@launch
+        val stats = computeStats(habit, repo.entriesFor(habit.id), day, repo.vacations())
+        val streak = stats.currentStreak
+        val reached = when (habit.goalType) {
+            GoalType.WEEKLY -> edit.before == null && stats.progress.value == habit.target
+            GoalType.MONTHLY -> edit.before == null && stats.progress.value == habit.target
+            GoalType.MINIMUM -> edit.after != null && (edit.before == null || edit.before < stats.progress.target) && edit.after >= stats.progress.target
+            GoalType.MAXIMUM -> false
+        }
+        val message = if (reached && stats.progress.met && stats.lastMilestone == streak) {
+            val label = when (habit.goalType) {
+                GoalType.WEEKLY -> "$streak semanas seguidas"
+                GoalType.MONTHLY -> "$streak meses seguidos"
+                else -> "$streak días seguidos"
+            }
+            if (streak == 1) "¡Objetivo cumplido: ${habit.name}! 🎉" else "¡$label con ${habit.name}! 🎉"
+        } else "${habit.name} · ${edit.after?.let { habit.formatQuantity(it) } ?: "Sin registro"}"
+        notices.emit(Notice(message, edit, reached && stats.progress.met))
+        refreshWidget()
+    }
+
+    fun skipDay(habit: Habit, day: Long = today(), skipped: Boolean = true, note: String = "") = viewModelScope.launch {
+        val edit = repo.skipDay(habit.id, day, skipped = skipped, note = note)
+        notices.emit(Notice(if (skipped) "${habit.name} saltado · Racha intacta" else "Salto deshecho en ${habit.name}", edit))
+        refreshWidget()
+    }
+
+    fun freezeDay(habit: Habit, day: Long = today()) = viewModelScope.launch {
+        val edit = repo.freezeDay(habit.id, day)
+        notices.emit(Notice("🛡️ Escudo aplicado en ${habit.name}", edit))
+        refreshWidget()
+    }
+
+    fun toggleSubtask(habit: Habit, day: Long, index: Int) = viewModelScope.launch {
+        val edit = repo.toggleSubtask(habit.id, day, index) ?: return@launch
+        val stats = computeStats(habit, repo.entriesFor(habit.id), day, repo.vacations())
+        val allDone = habit.subtasks.isNotEmpty() && edit.afterSubtasks.size >= habit.subtasks.size
+        if (allDone && stats.progress.met) {
+            notices.emit(Notice("¡Todas las subtareas de ${habit.name} completadas! 🎉", edit, celebrate = true))
+        }
+        refreshWidget()
+    }
+
+    fun pauseHabit(habit: Habit, untilDay: Long?) = viewModelScope.launch {
+        repo.pauseHabit(habit.id, untilDay)
+        Reminder.schedule(getApplication(), repo.habits(), changed = true)
+        notices.emit(Notice(if (untilDay == null) "${habit.name} reanudado" else "${habit.name} en pausa · Racha protegida"))
+        refreshWidget()
+    }
+
+    fun logTimerMinutes(habit: Habit, minutes: Int, day: Long = today()) = viewModelScope.launch {
+        val add = if (habit.unit.equals("min", ignoreCase = true) || habit.unit.equals("minutos", ignoreCase = true) || habit.timerMinutes > 0) {
+            minutes.coerceAtLeast(1)
+        } else {
+            habit.effectiveStep
+        }
+        val edit = repo.change(habit.id, day, add) ?: return@launch
+        notices.emit(Notice("⏱ +$add registrados en ${habit.name}", edit, celebrate = true))
+        refreshWidget()
+    }
+
+    fun saveMany(newHabits: List<Habit>) = viewModelScope.launch {
+        newHabits.forEach { repo.save(it) }
+        Reminder.schedule(getApplication(), repo.habits(), changed = true)
+        notices.emit(Notice("Se han añadido ${newHabits.size} hábitos a tu rutina"))
+        refreshWidget()
+    }
+
+    fun addTimedEvent(habit: Habit, day: Long = today(), minuteOfDay: Int, amount: Int? = null) = viewModelScope.launch {
+        val edit = repo.addTimedEvent(habit.id, day, minuteOfDay, amount) ?: return@launch
+        val timeStr = com.diaadia.app.logic.formatMinuteOfDay(minuteOfDay)
+        notices.emit(Notice("${habit.name} · apuntado a las $timeStr", edit))
+        refreshWidget()
+    }
+
+    fun updateTimedEvent(habit: Habit, day: Long, index: Int, newMinute: Int) = viewModelScope.launch {
+        val edit = repo.updateTimedEvent(habit.id, day, index, newMinute) ?: return@launch
+        val timeStr = com.diaadia.app.logic.formatMinuteOfDay(newMinute)
+        notices.emit(Notice("${habit.name} · hora cambiada a $timeStr", edit))
+        refreshWidget()
+    }
+
+    fun removeTimedEvent(habit: Habit, day: Long, index: Int) = viewModelScope.launch {
+        val edit = repo.removeTimedEvent(habit.id, day, index) ?: return@launch
+        notices.emit(Notice("${habit.name} · hora eliminada", edit))
+        refreshWidget()
+    }
+
+    fun logCardioSession(habit: Habit, day: Long = today(), distanceScaled: Int, durationSeconds: Int, note: String = "") = viewModelScope.launch {
+        val edit = repo.logCardioSession(habit.id, day, distanceScaled, durationSeconds, note) ?: return@launch
+        val pace = com.diaadia.app.logic.computePaceSeconds(distanceScaled, habit.safeScale, durationSeconds)
+            ?.let { " · ${com.diaadia.app.logic.formatPace(it, habit.unit)}" }.orEmpty()
+        notices.emit(Notice("🏃 ${habit.formatQuantity(distanceScaled)}$pace", edit, celebrate = true))
+        refreshWidget()
+    }
+
+    fun logWorkoutSession(
+        habit: Habit,
+        day: Long = today(),
+        workoutName: String,
+        logs: List<com.diaadia.app.data.ExerciseLog>,
+        durationSeconds: Int = 0,
+        note: String = "",
+    ) = viewModelScope.launch {
+        val edit = repo.logWorkoutSession(habit.id, day, workoutName, logs, durationSeconds, note) ?: return@launch
+        val done = logs.count { it.done }
+        notices.emit(Notice("🏋️ $workoutName guardado ($done ejercicios)", edit, celebrate = done > 0))
+        refreshWidget()
+    }
+
+    fun startNewProject(habit: Habit, name: String, targetScaled: Int) = viewModelScope.launch {
+        val updated = habit.copy(
+            projectName = name.trim(),
+            projectTarget = targetScaled.coerceAtLeast(0),
+            projectStart = if (targetScaled > 0) today() else 0L,
+        )
+        repo.save(updated)
+        notices.emit(Notice(if (targetScaled > 0) "Nuevo objetivo: ${updated.projectName}" else "Objetivo de proyecto desactivado"))
+        refreshWidget()
+    }
+
+    fun replace(edit: EntryChange, undo: Boolean = false) = viewModelScope.launch {
+        if (!repo.replace(edit)) {
+            notices.emit(Notice("El registro ha cambiado. Revisa el día antes de editarlo."))
+            return@launch
+        }
+        if (!undo) notices.emit(Notice(if (edit.after == null) "Registro eliminado" else "Registro guardado", edit))
+        refreshWidget()
+    }
+
+    fun save(habit: Habit) = viewModelScope.launch {
+        repo.save(habit)
+        Reminder.schedule(getApplication(), repo.habits(), changed = true)
+        refreshWidget()
+    }
+    fun reorderHabits(orderedIds: List<Long>) = viewModelScope.launch {
+        repo.reorderHabits(orderedIds)
+        refreshWidget()
+    }
+    fun setArchived(habit: Habit, archived: Boolean) = viewModelScope.launch {
+        repo.setArchived(habit.id, archived)
+        Reminder.schedule(getApplication(), repo.habits(), changed = true)
+        refreshWidget()
+        notices.emit(Notice(
+            if (archived) "${habit.name} archivado · Su historial se conserva"
+            else "${habit.name} restaurado"
+        ))
+    }
+    fun delete(id: Long) = viewModelScope.launch {
+        repo.delete(id)
+        Reminder.schedule(getApplication(), repo.habits(), changed = true)
+        refreshWidget()
+    }
+    fun saveTemplate(t: Template) = viewModelScope.launch { repo.saveTemplate(t) }
+    fun deleteTemplate(id: Long) = viewModelScope.launch { repo.deleteTemplate(id) }
+
+    fun saveJournal(entry: JournalEntry) = viewModelScope.launch {
+        repo.saveJournal(entry)
+        notices.emit(Notice("Entrada guardada"))
+    }
+
+    fun deleteJournal(day: Long) = viewModelScope.launch {
+        repo.deleteJournal(day)
+        notices.emit(Notice("Entrada eliminada"))
+    }
+
+    private suspend fun refreshWidget() {
+        Reminder.refresh(getApplication())
+        HabitWidget().updateAll(getApplication())
+        GardenWidget().updateAll(getApplication())
+    }
+}
