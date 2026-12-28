@@ -1,0 +1,307 @@
+package com.diaadia.app.data
+
+import androidx.room.withTransaction
+import com.diaadia.app.logic.GardenBackdrop
+import com.diaadia.app.logic.GardenCompanion
+import com.diaadia.app.logic.GardenDecor
+import com.diaadia.app.logic.GardenSeason
+import com.diaadia.app.logic.GardenStructure
+import com.diaadia.app.logic.GardenStyle
+import com.diaadia.app.logic.PlantSpecies
+import com.diaadia.app.logic.PotStyle
+import com.diaadia.app.logic.Reminder
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.time.LocalTime
+
+internal data class BackupAppearance(
+    val palette: String,
+    val hearts: Boolean,
+    val gardenStyle: GardenStyle = GardenStyle(),
+    val reminder: Reminder.Config? = null,
+)
+
+internal suspend fun AppDatabase.encryptedBackup(appearance: BackupAppearance, password: CharArray): ByteArray {
+    val payload = backup(appearance)
+    return try {
+        BackupCipher.encrypt(payload, password)
+    } finally {
+        payload.fill(0)
+    }
+}
+
+// Only values are stored in the file. Table names, columns and their order belong to format v1.
+private class Table(val name: String, columns: String) {
+    val fields = columns.split(',')
+    private val projection = fields.joinToString { "`$it`" }
+    val select = "SELECT $projection FROM `$name`"
+    val insert = "INSERT INTO `$name` ($projection) VALUES (${fields.joinToString { "?" }})"
+
+    fun validate(row: Map<String, String?>) {
+        fun number(key: String): Long {
+            val text = requireNotNull(row.getValue(key))
+            return text.toLong().also { require(it.toString() == text) }
+        }
+        for ((key, value) in row) {
+            when (key) {
+                "mood", "beforeMood", "afterMood" -> value?.let { Mood.valueOf(it) }
+                "triggerType" -> CapsuleTrigger.valueOf(requireNotNull(value))
+                "openedAt" -> value?.let { require(number(key) in DAYS) }
+                "targetValue" -> {
+                    val v = number(key)
+                    val trigger = CapsuleTrigger.valueOf(requireNotNull(row.getValue("triggerType")))
+                    if (trigger == CapsuleTrigger.DATE) {
+                        require(v - number("createdAt") in 1L..999_999L)
+                    } else require(v in 1L..1_000_000L)
+                }
+                "message" -> require(!value.isNullOrBlank())
+                "id", "habitId" -> require(number(key) in 1 until Long.MAX_VALUE)
+                "createdAt", "day", "start", "end" -> require(number(key) in DAYS)
+                "archived" -> require(value == "0" || value == "1")
+                "name" -> require(!value.isNullOrBlank())
+                "color" -> number(key)
+                "count", "reference" -> require(number(key) in 0L..Int.MAX_VALUE.toLong())
+                "cents" -> require(number(key) >= 0)
+                "reminderMinutes" -> require(number(key) in -1L..1439L)
+                "sortOrder" -> require(number(key) in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())
+                "step" -> require(number(key) in 1L..Int.MAX_VALUE.toLong())
+                "timeOfDay" -> TimeOfDay.valueOf(requireNotNull(value))
+                "everyNDays" -> require(number(key) in 0L..365L)
+                "pausedFrom", "pausedUntil", "challengeStart", "projectStart" -> {
+                    val v = number(key)
+                    require(v == 0L || v in DAYS)
+                }
+                "trackingMode" -> TrackingMode.valueOf(requireNotNull(value))
+                "rpgAttribute" -> RpgAttribute.valueOf(requireNotNull(value))
+                "decimalScale" -> require(number(key) in setOf(1L, 10L, 100L))
+                "projectTarget" -> require(number(key) in 0L..Int.MAX_VALUE.toLong())
+                "durationSeconds" -> require(number(key) in 0L..86_400L * 7L)
+                "workoutPlans" -> {
+                    val converter = LimitConverter()
+                    converter.decodeWorkoutPlans(requireNotNull(value))
+                }
+                "workoutLogs" -> {
+                    val converter = LimitConverter()
+                    converter.decodeExerciseLogs(requireNotNull(value))
+                }
+                "challengeDays", "timerMinutes" -> require(number(key) in 0L..10_000L)
+                "showNameInReminder", "skipped", "frozen", "trackTimes" -> require(value == "0" || value == "1")
+                "subtasks" -> {
+                    val converter = LimitConverter()
+                    converter.decodeTags(requireNotNull(value))
+                }
+                "extraReminders", "completedSubtasks" -> {
+                    val converter = LimitConverter()
+                    converter.decodeIntList(requireNotNull(value))
+                }
+                "eventTimes" -> {
+                    val converter = LimitConverter()
+                    val list = converter.decodeIntList(requireNotNull(value))
+                    require(list.all { it in 0..1439 })
+                }
+                "weekdays" -> {
+                    val converter = LimitConverter()
+                    val days = converter.decodeDays(requireNotNull(value))
+                    require(converter.encodeDays(days) == value && days.changes.keys.all { it in DAYS })
+                }
+                "tags" -> {
+                    val converter = LimitConverter()
+                    val tags = converter.decodeTags(requireNotNull(value))
+                    require(converter.encodeTags(tags) == value)
+                }
+                "dailyGoal" -> {
+                    val goal = number(key).also { require(it <= Int.MAX_VALUE) }
+                    when (GoalType.valueOf(requireNotNull(row.getValue("goalType")))) {
+                        GoalType.MINIMUM -> require(goal >= 1)
+                        GoalType.MAXIMUM -> require(goal >= 0)
+                        GoalType.WEEKLY -> require(goal in 1..7)
+                        GoalType.MONTHLY -> require(goal in 1..31)
+                    }
+                }
+                "limits" -> {
+                    val converter = LimitConverter()
+                    val limits = converter.decode(requireNotNull(value))
+                    require(converter.encode(limits) == value)
+                    val type = GoalType.valueOf(requireNotNull(row["goalType"]))
+                    val minimum = if (type == GoalType.MINIMUM) 1 else 0
+                    require((type != GoalType.WEEKLY && type != GoalType.MONTHLY) || limits.isEmpty())
+                    require(limits.all { it.step == 0 || when (type) {
+                        GoalType.MINIMUM -> it.finalValue > it.value
+                        GoalType.MAXIMUM -> it.finalValue < it.value
+                        GoalType.WEEKLY, GoalType.MONTHLY -> false
+                    } })
+                    require(limits.all { it.day in DAYS && it.value >= minimum && it.step >= 0 && it.finalValue >= minimum })
+                    require(limits.zipWithNext().all { (a, b) -> a.day < b.day })
+                }
+                else -> requireNotNull(value)
+            }
+        }
+        if (name == "Vacation") require(number("start") <= number("end"))
+        if (name == "JournalEntry") require(row["mood"] != null || !row["note"].isNullOrBlank())
+    }
+}
+
+private val DAYS = -36525L..84006L // Keep calendar and streak calculations within a few centuries.
+private const val GROUPS_FORMAT = -2
+private const val PLANS_FORMAT = -3
+private const val CONTEXT_FORMAT = -4
+private const val REMINDERS_FORMAT = -5
+private const val CAPSULE_FORMAT = -6
+private const val SETTINGS_FORMAT = -7
+private const val ORDER_FORMAT = -8
+private const val GARDEN_EXT_FORMAT = -9
+private const val GARDEN_WORLD_FORMAT = -10
+private const val HABITS_PRO_FORMAT = -11
+private const val TIMING_FORMAT = -12
+private const val DOMAIN_PRO_FORMAT = -13
+private const val RPG_FORMAT = -14
+private fun tables(format: Int) = buildList {
+    add(Table("Habit", "id,name,emoji,color,dailyGoal,goalType,createdAt,archived,unit,limits,reason" +
+        when (format) {
+            RPG_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans,rpgAttribute"
+            DOMAIN_PRO_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans"
+            TIMING_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes"
+            HABITS_PRO_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes"
+            GARDEN_WORLD_FORMAT, GARDEN_EXT_FORMAT, ORDER_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder"
+            SETTINGS_FORMAT, CAPSULE_FORMAT, REMINDERS_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes"
+            CONTEXT_FORMAT, PLANS_FORMAT -> ",groupName,weekdays,cents,reference"
+            GROUPS_FORMAT -> ",groupName"
+            else -> ""
+        }))
+    add(Table("Entry", "habitId,day,count" + when (format) {
+        RPG_FORMAT, DOMAIN_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes,durationSeconds,workoutName,workoutLogs"
+        TIMING_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes"
+        HABITS_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks"
+        GARDEN_WORLD_FORMAT, GARDEN_EXT_FORMAT, ORDER_FORMAT, SETTINGS_FORMAT, CAPSULE_FORMAT, REMINDERS_FORMAT, CONTEXT_FORMAT -> ",tags"
+        else -> ""
+    }))
+    add(Table("Template", "id,name,emoji,color,dailyGoal,goalType,unit"))
+    add(Table("JournalEntry", "day,mood,note"))
+    add(Table("Vacation", "start,end"))
+    add(Table("PauseSession", "id,day,beforeMood,afterMood"))
+    if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT || format == CAPSULE_FORMAT) {
+        add(Table("TimeCapsule", "id,title,message,createdAt,triggerType,targetValue,openedAt"))
+    }
+}
+
+private const val MAX_FIELD = 1_048_576
+
+private fun DataOutputStream.field(value: String?) {
+    val bytes = value?.toByteArray()
+    require((bytes?.size ?: 0) <= MAX_FIELD)
+    writeInt(bytes?.size ?: -1)
+    if (bytes != null) write(bytes)
+    require(size() <= BackupCipher.MAX_PAYLOAD)
+}
+
+private fun DataInputStream.field(): String? {
+    val size = readInt()
+    if (size == -1) return null
+    require(size in 0..MAX_FIELD && size <= available())
+    return ByteArray(size).also { readFully(it) }.decodeToString(throwOnInvalidSequence = true)
+}
+
+internal suspend fun AppDatabase.backup(appearance: BackupAppearance): ByteArray {
+    val bytes = ByteArrayOutputStream()
+    val output = DataOutputStream(bytes)
+    output.writeInt(RPG_FORMAT)
+    output.field(appearance.palette)
+    output.writeBoolean(appearance.hearts)
+    withTransaction {
+        val sql = openHelper.writableDatabase
+        for (table in tables(RPG_FORMAT)) {
+            sql.query(table.select).use { cursor ->
+                output.writeInt(cursor.count)
+                while (cursor.moveToNext()) {
+                    val row = table.fields.associateWith { cursor.getString(cursor.getColumnIndexOrThrow(it)) }
+                    table.validate(row)
+                    row.values.forEach { output.field(it) }
+                }
+            }
+        }
+    }
+    output.field(appearance.gardenStyle.species.name)
+    output.field(appearance.gardenStyle.pot.name)
+    output.field(appearance.gardenStyle.decor.name)
+    output.field(appearance.gardenStyle.backdrop.name)
+    output.field(appearance.gardenStyle.season.name)
+    output.field(appearance.gardenStyle.companion.name)
+    output.field(appearance.gardenStyle.structure.name)
+    output.writeBoolean(appearance.gardenStyle.syncMoodWeather)
+    val reminder = appearance.reminder
+    output.writeBoolean(reminder != null)
+    if (reminder != null) {
+        output.writeBoolean(reminder.enabled)
+        output.writeInt(reminder.times.size)
+        reminder.times.forEach { output.field(it.toString()) }
+    }
+    return bytes.toByteArray()
+}
+
+internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalettes: Set<String>): BackupAppearance {
+    val input = DataInputStream(payload.inputStream())
+    // Older backups start directly with the non-negative length of the palette key.
+    input.mark(4)
+    val format = input.readInt()
+    if (format >= 0) input.reset() else require(
+        format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT || format == CAPSULE_FORMAT || format == REMINDERS_FORMAT || format == CONTEXT_FORMAT || format == PLANS_FORMAT || format == GROUPS_FORMAT
+    )
+    val tables = tables(format)
+    val palette = requireNotNull(input.field())
+    require(palette in allowedPalettes)
+    val hearts = input.readUnsignedByte()
+    require(hearts in 0..1)
+    var gardenStyle = GardenStyle()
+    var reminder: Reminder.Config? = null
+    withTransaction {
+        val sql = openHelper.writableDatabase
+        for (table in tables(RPG_FORMAT).asReversed()) sql.execSQL("DELETE FROM `${table.name}`")
+        for (table in tables) {
+            val count = input.readInt()
+            require(count in 0..input.available() / (4 * table.fields.size))
+            sql.compileStatement(table.insert).use { statement ->
+                repeat(count) {
+                    val row = table.fields.associateWith { input.field() }
+                    table.validate(row)
+                    row.values.forEachIndexed { index, value ->
+                        if (value == null) statement.bindNull(index + 1)
+                        else statement.bindString(index + 1, value)
+                    }
+                    // Plain INSERT rejects duplicate keys and missing parent habits.
+                    statement.executeInsert()
+                }
+            }
+        }
+        if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT) {
+            val species = PlantSpecies.valueOf(requireNotNull(input.field()))
+            val pot = PotStyle.valueOf(requireNotNull(input.field()))
+            val decor = GardenDecor.valueOf(requireNotNull(input.field()))
+            val backdrop = GardenBackdrop.valueOf(requireNotNull(input.field()))
+            val season = if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT) GardenSeason.valueOf(requireNotNull(input.field())) else GardenSeason.SPRING
+            val companion = if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT) GardenCompanion.valueOf(requireNotNull(input.field())) else GardenCompanion.NONE
+            val structure = if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT) GardenStructure.valueOf(requireNotNull(input.field())) else GardenStructure.NONE
+            val syncMoodWeather = if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT) {
+                val flag = input.readUnsignedByte()
+                require(flag in 0..1)
+                flag == 1
+            } else true
+            gardenStyle = GardenStyle(species, pot, decor, backdrop, season, companion, structure, syncMoodWeather)
+            val hasReminder = input.readUnsignedByte()
+            require(hasReminder in 0..1)
+            if (hasReminder == 1) {
+                val enabled = input.readUnsignedByte()
+                require(enabled in 0..1)
+                val count = input.readInt()
+                require(count in 1..48)
+                val times = List(count) {
+                    val raw = requireNotNull(input.field())
+                    LocalTime.parse(raw).also { require(it.toString() == raw) }
+                }
+                reminder = Reminder.Config(enabled == 1, times)
+            }
+        }
+        require(input.read() == -1)
+    }
+    return BackupAppearance(palette, hearts == 1, gardenStyle, reminder)
+}
