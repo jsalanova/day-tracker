@@ -1,0 +1,4 @@
+<resources>
+    <string name="garden_widget_name">Mi jardín</string>
+    <string name="garden_widget_description">Consulta el nivel y el progreso de tus plantas. Usa la flecha para cambiar de hábito.</string>
+</resources>
