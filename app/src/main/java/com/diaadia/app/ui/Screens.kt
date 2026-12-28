@@ -150,6 +150,7 @@ fun HabitApp(
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     var origin by remember { mutableStateOf<Screen>(Screen.Home) }
     var triggerEvening by remember { mutableStateOf(false) }
+    AutoUpdateChecker()
     LaunchedEffect(openHabitId) {
         if (openHabitId != null) {
             origin = Screen.Home
@@ -1393,6 +1394,7 @@ private fun SettingsScreen(vm: HabitViewModel, navigate: (Screen) -> Unit) {
                     }
                 }
             }
+            UpdateSettingsCard()
             Spacer(Modifier.height(12.dp))
         }
         }
