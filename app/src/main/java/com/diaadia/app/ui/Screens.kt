@@ -506,6 +506,12 @@ private fun HomeScreen(
                 onOpenJournal = { navigate(Screen.Journal) },
                 onOpenCapsules = { navigate(Screen.Capsules) },
                 onOpenMoment = { navigate(Screen.Moment) },
+                heroName = heroProfile.name,
+                heroAvatar = heroProfile.avatar,
+                heroLevel = heroSheet.level,
+                heroClass = heroSheet.rpgClass.title,
+                pauseCount = pauses.size,
+                onOpenHero = { navigate(Screen.Character) },
             )
             return@Scaffold
         }

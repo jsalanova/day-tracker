@@ -1,11 +1,37 @@
 package com.diaadia.app.logic
 
+import com.diaadia.app.data.RpgAttribute
+
 enum class PlantSpecies(val label: String, val requiredPoints: Int) {
     CLASSIC("Margarita", 0),
     TULIP("Tulipán", 5),
     SUNFLOWER("Girasol", 15),
     CACTUS("Cactus floral", 30),
     SAKURA("Cerezo", 50),
+}
+
+enum class HabitPlantSpecies(val label: String, val emoji: String) {
+    AUTO("Auto (D&D)", "🎲"),
+    CLASSIC("Arbusto clásico", "🌿"),
+    BONSAI("Bonsái", "🌲"),
+    BAMBOO("Bambú", "🎋"),
+    CAMELLIA("Camelia", "🌺"),
+    SAKURA("Cerezo mini", "🌸"),
+    LAVENDER("Lavanda zen", "💜"),
+    SUNFLOWER("Girasol", "🌻");
+
+    fun resolve(attr: RpgAttribute): HabitPlantSpecies {
+        if (this != AUTO) return this
+        return when (attr) {
+            RpgAttribute.STR -> BONSAI
+            RpgAttribute.DEX -> BAMBOO
+            RpgAttribute.CON -> CAMELLIA
+            RpgAttribute.INT -> SAKURA
+            RpgAttribute.WIS -> LAVENDER
+            RpgAttribute.CHA -> SUNFLOWER
+            RpgAttribute.AUTO -> CLASSIC
+        }
+    }
 }
 
 enum class PotStyle(val label: String, val requiredPoints: Int) {
@@ -26,23 +52,46 @@ enum class GardenDecor(val label: String, val requiredPoints: Int) {
 
 enum class GardenBackdrop(val label: String, val requiredPoints: Int) {
     AUTO("Día soleado", 0),
+    REAL_TIME("Hora real (auto)", 0),
     DAWN("Amanecer", 10),
     MEADOW("Pradera", 20),
     SUNSET("Atardecer", 35),
-    NIGHT("Noche estrellada", 55),
+    NIGHT("Noche estrellada", 55);
+
+    fun resolveForHour(hourOfDay: Int): GardenBackdrop {
+        if (this != REAL_TIME) return this
+        return when (hourOfDay) {
+            in 6..8 -> DAWN
+            in 9..17 -> AUTO
+            in 18..20 -> SUNSET
+            else -> NIGHT
+        }
+    }
 }
 
 enum class GardenSeason(val label: String, val requiredPoints: Int) {
     SPRING("Primavera · Sakura", 0),
+    REAL_TIME("Estación real (auto)", 0),
     SUMMER("Verano vivo", 10),
     AUTUMN("Otoño · Momiji", 25),
-    WINTER("Invierno · Nieve", 45),
+    WINTER("Invierno · Nieve", 45);
+
+    fun resolveForMonth(month1To12: Int): GardenSeason {
+        if (this != REAL_TIME) return this
+        return when (month1To12) {
+            3, 4, 5 -> SPRING
+            6, 7, 8 -> SUMMER
+            9, 10, 11 -> AUTUMN
+            else -> WINTER
+        }
+    }
 }
 
 enum class GardenCompanion(val label: String, val requiredPoints: Int) {
     NONE("Solo peces koi", 0),
     DUCKLINGS("Patitos", 15),
     CAT("Gato zen", 25),
+    KITSUNE("Zorro Kitsune", 30),
     TURTLE("Tortuga", 35),
     CRANE("Grulla japonesa", 42),
     SPIRITS("Espíritus Kodama", 50),

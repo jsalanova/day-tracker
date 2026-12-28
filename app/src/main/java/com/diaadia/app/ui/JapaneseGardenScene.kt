@@ -55,9 +55,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -69,21 +71,33 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.diaadia.app.R
 import com.diaadia.app.data.Mood
+import com.diaadia.app.logic.CreatureBehavior
 import com.diaadia.app.logic.GardenBackdrop
 import com.diaadia.app.logic.GardenBloom
 import com.diaadia.app.logic.GardenCompanion
 import com.diaadia.app.logic.GardenDecor
 import com.diaadia.app.logic.GardenSeason
+import com.diaadia.app.logic.GardenSoundEngine
 import com.diaadia.app.logic.GardenStructure
 import com.diaadia.app.logic.GardenStyle
+import com.diaadia.app.logic.HabitPlantSpecies
 import com.diaadia.app.logic.HabitStats
 import com.diaadia.app.logic.JapaneseGardenState
+import com.diaadia.app.logic.LivingKitsuneState
 import com.diaadia.app.logic.Plant
 import com.diaadia.app.logic.PlantSpecies
 import com.diaadia.app.logic.PlantStage
 import com.diaadia.app.logic.PotStyle
+import com.diaadia.app.logic.directKitsuneTo
+import com.diaadia.app.logic.gardenWindGust
+import com.diaadia.app.logic.lunarPhaseForDay
 import com.diaadia.app.logic.plant
+import com.diaadia.app.logic.resolvedRpgAttribute
+import com.diaadia.app.logic.stepKitsuneAgent
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.delay
+import java.time.LocalDate
+import java.time.LocalTime
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -100,6 +114,17 @@ private data class PlantSlot(
 )
 
 private data class TapRipple(val xFrac: Float, val yFrac: Float, val createdAt: Long)
+
+private class LiveGardenSim {
+    var lastTimeSec: Float = -1f
+    var kitsune: LivingKitsuneState = LivingKitsuneState()
+    var frogPadIndex: Int = 0
+    var frogX: Float = 0.34f
+    var frogY: Float = 0.685f
+    var frogFacingRight: Boolean = false
+    var nextAutoHopSec: Float = 9.5f
+    var frogHopStartSec: Float = -10f
+}
 
 @DrawableRes
 internal fun plantStageDrawable(stage: PlantStage): Int = when (stage) {
@@ -129,12 +154,18 @@ private fun plantStageScale(stage: PlantStage): Float = when (stage) {
 }
 
 @DrawableRes
-private fun gardenBackgroundRes(style: GardenStyle, nightMode: Boolean): Int = when {
+private fun gardenBackgroundRes(
+    style: GardenStyle,
+    nightMode: Boolean,
+    effectiveBackdrop: GardenBackdrop = style.backdrop,
+    effectiveSeason: GardenSeason = style.season.resolveForMonth(LocalDate.now().monthValue),
+): Int = when {
+    // Keep seasonal snow & autumn maples intact even at night/sunset (dynamic atmospheric overlay handles time of day!)
+    effectiveSeason == GardenSeason.AUTUMN -> R.drawable.garden_bg_autumn
+    effectiveSeason == GardenSeason.WINTER -> R.drawable.garden_bg_winter
     nightMode -> R.drawable.garden_bg_night
-    style.backdrop == GardenBackdrop.SUNSET -> R.drawable.garden_bg_sunset
-    style.backdrop == GardenBackdrop.DAWN -> R.drawable.garden_bg_dawn
-    style.season == GardenSeason.AUTUMN -> R.drawable.garden_bg_autumn
-    style.season == GardenSeason.WINTER -> R.drawable.garden_bg_winter
+    effectiveBackdrop == GardenBackdrop.SUNSET -> R.drawable.garden_bg_sunset
+    effectiveBackdrop == GardenBackdrop.DAWN -> R.drawable.garden_bg_dawn
     else -> R.drawable.garden_bg_day
 }
 
@@ -220,16 +251,19 @@ internal fun RealisticPlantPreview(
     stage: PlantStage,
     style: GardenStyle,
     modifier: Modifier = Modifier.size(78.dp),
+    habitSpecies: HabitPlantSpecies = HabitPlantSpecies.CLASSIC,
+    habitColor: Color = Color(0xFF2E7D6B),
 ) {
-    val night = style.backdrop == GardenBackdrop.NIGHT
-    val sunset = style.backdrop == GardenBackdrop.SUNSET
+    val effectiveBackdrop = style.backdrop.resolveForHour(LocalTime.now().hour)
+    val night = effectiveBackdrop == GardenBackdrop.NIGHT
+    val sunset = effectiveBackdrop == GardenBackdrop.SUNSET
     val darkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val rawTint = when {
         night -> Color(0xFF1D294A)
         sunset -> Color(0xFFF3CFAF)
         style.season == GardenSeason.AUTUMN -> Color(0xFFF4E1C1)
         style.season == GardenSeason.WINTER -> Color(0xFFDFEBF4)
-        style.backdrop == GardenBackdrop.DAWN -> Color(0xFFF9DFD3)
+        effectiveBackdrop == GardenBackdrop.DAWN -> Color(0xFFF9DFD3)
         else -> Color(0xFFDFEFE5)
     }
     val bgTint = if (darkSurface && !night) {
@@ -240,11 +274,13 @@ internal fun RealisticPlantPreview(
         modifier.clip(RoundedCornerShape(18.dp)).background(bgTint),
         contentAlignment = Alignment.Center,
     ) {
+        val resId = habitSpeciesDrawable(habitSpecies, stage)
+        val useSpeciesFilter = habitSpecies == HabitPlantSpecies.CLASSIC || habitSpecies == HabitPlantSpecies.AUTO
         Image(
-            painter = painterResource(plantStageDrawable(stage)),
+            painter = painterResource(resId),
             contentDescription = stage.label,
             contentScale = ContentScale.Fit,
-            colorFilter = filter,
+            colorFilter = if (useSpeciesFilter) filter else null,
             modifier = Modifier.fillMaxSize().padding(6.dp),
         )
     }
@@ -255,10 +291,12 @@ internal fun GhibliMiniPreview(
     style: GardenStyle,
     modifier: Modifier = Modifier.fillMaxWidth().height(152.dp),
 ) {
-    val nightMode = style.backdrop == GardenBackdrop.NIGHT
-    val bgRes = gardenBackgroundRes(style, nightMode)
+    val effectiveBackdrop = style.backdrop.resolveForHour(LocalTime.now().hour)
+    val nightMode = effectiveBackdrop == GardenBackdrop.NIGHT
+    val bgRes = gardenBackgroundRes(style, nightMode, effectiveBackdrop)
     val companionRes = when (style.companion) {
         GardenCompanion.CAT -> R.drawable.garden_comp_cat
+        GardenCompanion.KITSUNE -> R.drawable.garden_comp_kitsune
         GardenCompanion.TURTLE -> R.drawable.garden_comp_turtle
         GardenCompanion.CRANE -> R.drawable.garden_comp_crane
         GardenCompanion.SPIRITS -> R.drawable.garden_comp_kodama
@@ -328,17 +366,35 @@ internal fun JapaneseGardenScene(
     sealedCapsules: Int = 0,
     readyCapsules: Int = 0,
     onOpenCapsules: (() -> Unit)? = null,
+    habitSpecies: Map<Long, HabitPlantSpecies> = emptyMap(),
+    onQuickWater: ((Long) -> Unit)? = null,
+    heroAvatar: String = "🧙",
+    heroLevel: Int = 1,
+    onOpenHero: (() -> Unit)? = null,
+    onOpenZenMode: (() -> Unit)? = null,
+    onSharePostcard: (() -> Unit)? = null,
+    audioEnabled: Boolean = false,
+    onToggleAudio: (() -> Unit)? = null,
+    onCareInteraction: (() -> Unit)? = null,
+    fullscreenMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val todayDate = remember { LocalDate.now() }
+    val lunarPhase = remember(todayDate) { lunarPhaseForDay(todayDate.toEpochDay()) }
+    val effectiveSeason = style.season.resolveForMonth(todayDate.monthValue)
     val plants = remember(stats) { stats.map { it to it.plant() } }
     val slots = remember(plants) { computeForegroundPlantSlots(plants) }
-    val nightMode = style.backdrop == GardenBackdrop.NIGHT ||
-        (style.backdrop == GardenBackdrop.AUTO && plants.any { it.second.stage == PlantStage.STARRY })
-    val sunsetMode = style.backdrop == GardenBackdrop.SUNSET
+    val effectiveBackdrop = style.backdrop.resolveForHour(LocalTime.now().hour)
+    val nightMode = effectiveBackdrop == GardenBackdrop.NIGHT ||
+        (effectiveBackdrop == GardenBackdrop.AUTO && plants.any { it.second.stage == PlantStage.STARRY })
+    val sunsetMode = effectiveBackdrop == GardenBackdrop.SUNSET
+    val dawnMode = effectiveBackdrop == GardenBackdrop.DAWN
     val zenRain = style.syncMoodWeather && (todayMood == Mood.LOW || todayMood == Mood.VERY_LOW)
     val radiantMood = style.syncMoodWeather && todayMood == Mood.GREAT
 
-    val bgBitmap = ImageBitmap.imageResource(gardenBackgroundRes(style, nightMode))
+    val bgBitmap = ImageBitmap.imageResource(gardenBackgroundRes(style, nightMode, effectiveBackdrop, effectiveSeason))
     val koiBitmaps = listOf(
         ImageBitmap.imageResource(R.drawable.garden_koi_kohaku),
         ImageBitmap.imageResource(R.drawable.garden_koi_orange),
@@ -360,6 +416,10 @@ internal fun JapaneseGardenScene(
     val toriiBitmap = ImageBitmap.imageResource(R.drawable.garden_struct_torii)
     val teahouseBitmap = ImageBitmap.imageResource(R.drawable.garden_struct_teahouse)
     val capsuleBoxBitmap = ImageBitmap.imageResource(R.drawable.garden_capsule_box)
+    val kitsuneBitmap = ImageBitmap.imageResource(R.drawable.garden_comp_kitsune)
+    val frogBitmap = ImageBitmap.imageResource(R.drawable.garden_prop_frog)
+    val furinBitmap = ImageBitmap.imageResource(R.drawable.garden_prop_furin)
+    val cairnBitmap = ImageBitmap.imageResource(R.drawable.garden_prop_cairn)
     val plantBitmaps = mapOf(
         R.drawable.garden_plant_1 to ImageBitmap.imageResource(R.drawable.garden_plant_1),
         R.drawable.garden_plant_2 to ImageBitmap.imageResource(R.drawable.garden_plant_2),
@@ -367,6 +427,12 @@ internal fun JapaneseGardenScene(
         R.drawable.garden_plant_4 to ImageBitmap.imageResource(R.drawable.garden_plant_4),
         R.drawable.garden_plant_5 to ImageBitmap.imageResource(R.drawable.garden_plant_5),
         R.drawable.garden_plant_6 to ImageBitmap.imageResource(R.drawable.garden_plant_6),
+        R.drawable.garden_species_bonsai to ImageBitmap.imageResource(R.drawable.garden_species_bonsai),
+        R.drawable.garden_species_bamboo to ImageBitmap.imageResource(R.drawable.garden_species_bamboo),
+        R.drawable.garden_species_camellia to ImageBitmap.imageResource(R.drawable.garden_species_camellia),
+        R.drawable.garden_species_sakura to ImageBitmap.imageResource(R.drawable.garden_species_sakura),
+        R.drawable.garden_species_lavender to ImageBitmap.imageResource(R.drawable.garden_species_lavender),
+        R.drawable.garden_species_sunflower to ImageBitmap.imageResource(R.drawable.garden_species_sunflower),
     )
 
     val surfaceFilter = remember(nightMode, sunsetMode) {
@@ -447,6 +513,12 @@ internal fun JapaneseGardenScene(
         animationSpec = infiniteRepeatable(tween(3_800, easing = LinearEasing), RepeatMode.Reverse),
         label = "Breeze",
     )
+    val animTimeSec by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 3600f,
+        animationSpec = infiniteRepeatable(tween(3_600_000, easing = LinearEasing), RepeatMode.Restart),
+        label = "LivingClock",
+    )
 
     // Interactive pond tap ripple + curious koi attraction
     var tapRipple by remember { mutableStateOf<TapRipple?>(null) }
@@ -477,21 +549,110 @@ internal fun JapaneseGardenScene(
         }
     }
 
+    // Interactive animations: petal burst, koi feeding, frog hop, furin chime, lantern toggle, companion pet!
+    var petalBurstSeq by remember { mutableStateOf(0) }
+    var petalBurstProgress by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(petalBurstSeq) {
+        if (petalBurstSeq > 0) {
+            petalBurstProgress = 0f
+            repeat(38) { delay(28); petalBurstProgress = (it + 1) / 38f }
+            petalBurstProgress = 1f
+        }
+    }
+
+    var feedTarget by remember { mutableStateOf<TapRipple?>(null) }
+    var feedProgress by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(feedTarget) {
+        if (feedTarget != null) {
+            feedProgress = 0f
+            repeat(60) { delay(35); feedProgress = (it + 1) / 60f }
+            feedProgress = 1f
+            feedTarget = null
+        }
+    }
+
+    var frogHopSeq by remember { mutableStateOf(0) }
+    var frogHopProgress by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(frogHopSeq) {
+        if (frogHopSeq > 0) {
+            frogHopProgress = 0f
+            repeat(26) { delay(24); frogHopProgress = (it + 1) / 26f }
+            frogHopProgress = 1f
+        }
+    }
+
+    var furinSeq by remember { mutableStateOf(0) }
+    var furinProgress by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(furinSeq) {
+        if (furinSeq > 0) {
+            furinProgress = 0f
+            repeat(36) { delay(28); furinProgress = (it + 1) / 36f }
+            furinProgress = 1f
+        }
+    }
+
+    var companionReactSeq by remember { mutableStateOf(0) }
+    var companionReactPos by remember { mutableStateOf(0.14f to 0.72f) }
+    var companionReactProgress by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(companionReactSeq) {
+        if (companionReactSeq > 0) {
+            companionReactProgress = 0f
+            repeat(32) { delay(28); companionReactProgress = (it + 1) / 32f }
+            companionReactProgress = 1f
+        }
+    }
+
+    var lanternManualLit by remember { mutableStateOf<Boolean?>(null) }
+    var toastMsg by remember { mutableStateOf<String?>(null) }
+    var toastSeq by remember { mutableStateOf(0) }
+    LaunchedEffect(toastSeq) {
+        if (toastSeq > 0) {
+            delay(2600)
+            toastMsg = null
+        }
+    }
+    fun showGardenToast(msg: String) {
+        toastMsg = msg
+        toastSeq++
+    }
+
+    val showKitsune = style.companion == GardenCompanion.KITSUNE ||
+        (style.companion == GardenCompanion.NONE && GardenBloom.KITSUNE_SPIRIT in gardenState.blooms)
+    val showFrog = GardenBloom.POND_FROG in gardenState.blooms
+    val showFurin = GardenBloom.FURIN_CHIME in gardenState.blooms
+    val showCairn = GardenBloom.ZEN_CAIRN in gardenState.blooms
+    val maxStreak = remember(stats) { stats.maxOfOrNull { it.currentStreak } ?: 0 }
+
+    // Zero-recomposition 60fps simulation holder updated directly inside Canvas draw phase!
+    val sim = remember { LiveGardenSim() }
+
+    // When a plant is watered, the Kitsune trots joyfully over to celebrate beside it!
+    LaunchedEffect(wateringHabitId, wateringSeq) {
+        if (wateringHabitId != null && wateringSeq > 0) {
+            GardenSoundEngine.playWateringSparkle(scope)
+            val wateredSlot = slots.firstOrNull { it.stats.progress.habit.id == wateringHabitId }
+            if (wateredSlot != null && showKitsune) {
+                sim.kitsune = directKitsuneTo(sim.kitsune, wateredSlot.xFrac, wateredSlot.yFrac)
+            }
+        }
+    }
+
     val showCapsuleChest = sealedCapsules > 0 || readyCapsules > 0
     val scrollState = rememberScrollState()
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        tonalElevation = 2.dp,
-        shadowElevation = 3.dp,
+        shape = RoundedCornerShape(if (fullscreenMode) 0.dp else 28.dp),
+        tonalElevation = if (fullscreenMode) 0.dp else 2.dp,
+        shadowElevation = if (fullscreenMode) 0.dp else 3.dp,
     ) {
         BoxWithConstraints(
-            Modifier.fillMaxWidth().aspectRatio(1f).heightIn(max = 440.dp),
+            if (fullscreenMode) Modifier.fillMaxSize()
+            else Modifier.fillMaxWidth().aspectRatio(1f).heightIn(max = 440.dp),
         ) {
             val viewportWidth = maxWidth
             val sceneHeight = maxHeight
-            val canvasWidth = if (slots.size > 6) maxOf(viewportWidth, (slots.size * 70).dp) else viewportWidth
+            val canvasWidth = if (!fullscreenMode && slots.size > 6) maxOf(viewportWidth, (slots.size * 70).dp) else viewportWidth
             val density = LocalDensity.current
 
             Box(
@@ -503,49 +664,174 @@ internal fun JapaneseGardenScene(
                     Canvas(
                         Modifier
                             .fillMaxSize()
-                            .pointerInput(slots, showCapsuleChest) {
-                                detectTapGestures { offset ->
-                                    val w = size.width.toFloat().coerceAtLeast(1f)
-                                    val h = size.height.toFloat().coerceAtLeast(1f)
-                                    // Check Time Capsule chest tap first
-                                    if (showCapsuleChest && onOpenCapsules != null &&
-                                        hypot(offset.x - 0.65f * w, offset.y - 0.77f * h) < 34.dp.toPx()
-                                    ) {
-                                        onOpenCapsules()
-                                        return@detectTapGestures
-                                    }
-                                    // Check planted habits
-                                    val hit = slots.minByOrNull { slot ->
-                                        hypot(offset.x - slot.xFrac * w, offset.y - (slot.yFrac - 0.08f) * h)
-                                    }
-                                    if (hit != null && hypot(offset.x - hit.xFrac * w, offset.y - (hit.yFrac - 0.08f) * h) < 52.dp.toPx()) {
-                                        onSelectHabit(hit.stats.progress.habit.id)
-                                    } else {
-                                        // Pond tap -> ripple + curious koi swims toward tap!
+                            .pointerInput(slots, showCapsuleChest, showKitsune, showFrog, showFurin, style.companion, effectiveSeason) {
+                                detectTapGestures(
+                                    onDoubleTap = { offset ->
+                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                        val h = size.height.toFloat().coerceAtLeast(1f)
+                                        val xf = (offset.x / w).coerceIn(0.18f, 0.82f)
+                                        val yf = (offset.y / h).coerceIn(0.52f, 0.72f)
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        feedTarget = TapRipple(xf, yf, System.currentTimeMillis())
+                                        tapRipple = TapRipple(xf, yf, System.currentTimeMillis())
+                                        GardenSoundEngine.playWaterSplash(scope)
+                                        onCareInteraction?.invoke()
+                                        if (showKitsune) sim.kitsune = directKitsuneTo(sim.kitsune, xf, 0.75f)
+                                        showGardenToast("🐟 ¡Los koi acuden a comer!")
+                                    },
+                                    onTap = { offset ->
+                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                        val h = size.height.toFloat().coerceAtLeast(1f)
                                         val xf = offset.x / w
                                         val yf = offset.y / h
-                                        if (yf in 0.50f..0.74f && xf in 0.12f..0.88f) {
-                                            tapRipple = TapRipple(xf, yf, System.currentTimeMillis())
+
+                                        // 1. Time Capsule chest tap
+                                        if (showCapsuleChest && onOpenCapsules != null &&
+                                            hypot(offset.x - 0.65f * w, offset.y - 0.77f * h) < 34.dp.toPx()
+                                        ) {
+                                            onOpenCapsules()
+                                            return@detectTapGestures
                                         }
-                                    }
-                                }
+                                        // 2. Pet living Kitsune (tracks its real walking position!) or other companions
+                                        val compPos: Pair<Float, Float>? = when {
+                                            showKitsune -> sim.kitsune.xFrac to (sim.kitsune.yFrac - 0.04f)
+                                            style.companion == GardenCompanion.CAT -> 0.15f to 0.73f
+                                            style.companion == GardenCompanion.TURTLE -> 0.82f to 0.74f
+                                            style.companion == GardenCompanion.CRANE -> 0.84f to 0.60f
+                                            style.companion == GardenCompanion.SPIRITS -> 0.18f to 0.46f
+                                            else -> null
+                                        }
+                                        if (compPos != null && hypot(offset.x - compPos.first * w, offset.y - compPos.second * h) < 44.dp.toPx()) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            companionReactPos = compPos
+                                            companionReactSeq++
+                                            GardenSoundEngine.playPetChime(scope)
+                                            onCareInteraction?.invoke()
+                                            if (showKitsune) {
+                                                sim.kitsune = sim.kitsune.copy(behavior = CreatureBehavior.HAPPY, happyTimerSec = 2.0f)
+                                            }
+                                            val cName = if (showKitsune) "Kitsune 🦊" else style.companion.label
+                                            showGardenToast(companionPetMessage(cName, maxStreak, allDoneToday))
+                                            return@detectTapGestures
+                                        }
+                                        // 3. Planted habits tap
+                                        val hit = slots.minByOrNull { slot ->
+                                            hypot(offset.x - slot.xFrac * w, offset.y - (slot.yFrac - 0.08f) * h)
+                                        }
+                                        if (hit != null && hypot(offset.x - hit.xFrac * w, offset.y - (hit.yFrac - 0.08f) * h) < 50.dp.toPx()) {
+                                            onSelectHabit(hit.stats.progress.habit.id)
+                                            return@detectTapGestures
+                                        }
+                                        // 4. Fūrin wind chime tap
+                                        if (showFurin && hypot(offset.x - 0.255f * w, offset.y - 0.23f * h) < 36.dp.toPx()) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            furinSeq++
+                                            GardenSoundEngine.playFurinChime(scope)
+                                            onCareInteraction?.invoke()
+                                            showGardenToast("🎐 Tin-lin~ brisa serena en el jardín")
+                                            return@detectTapGestures
+                                        }
+                                        // 5. Sakura tree canopy tap -> petal / leaf / snow burst!
+                                        if (xf < 0.46f && yf < 0.34f) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            petalBurstSeq++
+                                            val burstMsg = when (effectiveSeason) {
+                                                GardenSeason.AUTUMN -> "🍁 Hojas de arce bailan al viento"
+                                                GardenSeason.WINTER -> "❄️ Copos suaves caen del árbol"
+                                                else -> "🌸 Lluvia de pétalos de sakura"
+                                            }
+                                            showGardenToast(burstMsg)
+                                            return@detectTapGestures
+                                        }
+                                        // 6. Stone lantern Tōrō toggle
+                                        if (hypot(offset.x - 0.785f * w, offset.y - 0.44f * h) < 36.dp.toPx()) {
+                                            val currentlyLit = lanternManualLit ?: (GardenBloom.GLOWING_LANTERN in gardenState.blooms || nightMode)
+                                            lanternManualLit = !currentlyLit
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showGardenToast(if (!currentlyLit) "🏮 Linterna Tōrō encendida" else "🏮 Linterna apagada")
+                                            return@detectTapGestures
+                                        }
+                                        // 7. Pond Frog tap -> hop to the other lily pad!
+                                        if (showFrog && hypot(offset.x - sim.frogX * w, offset.y - sim.frogY * h) < 34.dp.toPx()) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val nextPad = if (sim.frogPadIndex == 0) 1 else 0
+                                            sim.frogPadIndex = nextPad
+                                            sim.frogFacingRight = nextPad == 1
+                                            sim.frogX = if (nextPad == 0) 0.34f else 0.415f
+                                            sim.frogY = if (nextPad == 0) 0.685f else 0.648f
+                                            sim.frogHopStartSec = sim.lastTimeSec.coerceAtLeast(0f)
+                                            frogHopSeq++
+                                            GardenSoundEngine.playWaterSplash(scope)
+                                            onCareInteraction?.invoke()
+                                            showGardenToast("🐸 ¡Croac! La rana salta de nenúfar")
+                                            return@detectTapGestures
+                                        }
+                                        // 8. Pond tap -> ripple + curious koi swims toward tap!
+                                        if (yf in 0.48f..0.75f && xf in 0.10f..0.90f) {
+                                            tapRipple = TapRipple(xf, yf, System.currentTimeMillis())
+                                            GardenSoundEngine.playWaterSplash(scope)
+                                        } else if (showKitsune && yf in 0.70f..0.85f && xf in 0.10f..0.90f) {
+                                            // Tap grassy shore -> call Kitsune right over like a real Tamagotchi!
+                                            sim.kitsune = directKitsuneTo(sim.kitsune, xf, yf + 0.04f)
+                                            showGardenToast("🦊 Kitsune trota hacia ahí")
+                                        }
+                                    },
+                                )
                             },
                     ) {
                         val w = size.width
                         val h = size.height
+                        val simTimeSec = animTimeSec
+                        val dt = if (sim.lastTimeSec < 0f) 0f else (simTimeSec - sim.lastTimeSec).coerceIn(0f, 0.1f)
+                        sim.lastTimeSec = simTimeSec
+                        if (dt > 0f) {
+                            sim.kitsune = stepKitsuneAgent(sim.kitsune, dt, nightMode, (simTimeSec * 30f).toInt() * 31 + 17)
+                            if (showFrog && simTimeSec >= sim.nextAutoHopSec) {
+                                sim.nextAutoHopSec = simTimeSec + 10.5f + ((simTimeSec.toInt()) % 5)
+                                val nextPad = if (sim.frogPadIndex == 0) 1 else 0
+                                sim.frogPadIndex = nextPad
+                                sim.frogFacingRight = nextPad == 1
+                                sim.frogX = if (nextPad == 0) 0.34f else 0.415f
+                                sim.frogY = if (nextPad == 0) 0.685f else 0.648f
+                                sim.frogHopStartSec = simTimeSec
+                            }
+                        }
+                        val windGust = gardenWindGust(simTimeSec)
+                        val liveFrogHop = minOf(
+                            frogHopProgress,
+                            ((simTimeSec - sim.frogHopStartSec) / 0.65f).coerceIn(0f, 1f),
+                        )
 
-                        // 1. Hand-painted Studio Ghibli Japanese Garden Background
+                        // 1. Hand-painted Studio Ghibli Seasonal Background (center-cropped so fullscreen never stretches!)
+                        val bgW = bgBitmap.width.toFloat()
+                        val bgH = bgBitmap.height.toFloat()
+                        val dstAspect = w / h.coerceAtLeast(1f)
+                        val srcAspect = bgW / bgH.coerceAtLeast(1f)
+                        val (srcOffset, srcSize) = if (dstAspect < srcAspect) {
+                            val cropW = (bgH * dstAspect).roundToInt().coerceIn(1, bgBitmap.width)
+                            IntOffset((bgBitmap.width - cropW) / 2, 0) to IntSize(cropW, bgBitmap.height)
+                        } else {
+                            val cropH = (bgW / dstAspect).roundToInt().coerceIn(1, bgBitmap.height)
+                            IntOffset(0, (bgBitmap.height - cropH) / 2) to IntSize(bgBitmap.width, cropH)
+                        }
                         drawImage(
                             image = bgBitmap,
+                            srcOffset = srcOffset,
+                            srcSize = srcSize,
                             dstOffset = IntOffset.Zero,
                             dstSize = IntSize(w.roundToInt(), h.roundToInt()),
                         )
+
+                        // 1b. Dynamic 16-Atmosphere Time-of-Day Lighting, Real Moon Phase, Drifting Clouds & Sky Birds!
+                        drawSeasonalTimeOfDayAtmosphere(effectiveSeason, effectiveBackdrop, lunarPhase, simTimeSec)
+                        drawDriftingClouds(simTimeSec, nightMode, sunsetMode)
+                        drawDistantSkyBirds(simTimeSec, nightMode)
 
                         // 2. Sky overlays: Rainbow (or Harmony rainbow!), Summer/Great-mood sunbeams, or Night Stars + Moon
                         if (style.decor == GardenDecor.RAINBOW || (allDoneToday && !nightMode)) {
                             drawRainbowArc(nightMode, subtle = style.decor != GardenDecor.RAINBOW)
                         }
-                        if ((style.season == GardenSeason.SUMMER || radiantMood || allDoneToday) && !nightMode && !zenRain) {
+                        if ((effectiveSeason == GardenSeason.SUMMER || radiantMood || allDoneToday) && !nightMode && !zenRain) {
                             drawSummerSunbeams(phase)
                         }
                         if (nightMode) {
@@ -560,16 +846,25 @@ internal fun JapaneseGardenScene(
                         }
 
                         // 4. Stone Lantern (Tōrō) warm candle glow & pond reflection when lit
-                        if (GardenBloom.GLOWING_LANTERN in gardenState.blooms || nightMode) {
+                        val lanternLit = lanternManualLit ?: (GardenBloom.GLOWING_LANTERN in gardenState.blooms || nightMode)
+                        if (lanternLit) {
                             drawStoneLanternGlow(phase)
                         }
+                        if (dawnMode && !nightMode && effectiveSeason != GardenSeason.AUTUMN && effectiveSeason != GardenSeason.WINTER) {
+                            drawMorningMist(phase)
+                        }
 
-                        // 5. Far-shore companion: Kodama Forest Spirits
+                        // 5. Far-shore companion: Kodama Forest Spirits + Fūrin wind chime (moves with wind gust!)
                         if (style.companion == GardenCompanion.SPIRITS) {
                             drawKodamaSpirits(kodamaBitmap, phase, nightMode)
                         }
+                        if (showFurin) {
+                            drawFurinSprite(furinBitmap, windGust, furinProgress, surfaceFilter)
+                        }
 
-                        // 6. SUBMERGED Koi Fish swimming underneath the pond surface + curious tap attraction!
+                        // 6. SUBMERGED Koi Fish swimming underneath the pond surface + curious tap/feed attraction!
+                        val activeKoiTarget = feedTarget ?: tapRipple
+                        val activeKoiProgress = if (feedTarget != null) feedProgress else rippleProgress
                         drawSubmergedKoiInPond(
                             koiBitmaps = koiBitmaps,
                             koiCount = gardenState.koiCount,
@@ -577,15 +872,23 @@ internal fun JapaneseGardenScene(
                             nightMode = nightMode,
                             sunsetMode = sunsetMode,
                             underwaterFilter = underwaterKoiFilter,
-                            tapRipple = tapRipple,
-                            rippleProgress = rippleProgress,
+                            tapRipple = activeKoiTarget,
+                            rippleProgress = activeKoiProgress,
                         )
 
-                        // 7. Water Surface Ripples (ambient + raindrop ripples + interactive tap)
+                        // 7. Water Surface Ripples, Live Shimmer & Koi Bubbles, Floating Autumn Leaves, & Koi Pellets
                         drawWaterRipples(phase, tapRipple, rippleProgress, zenRain)
+                        drawPondShimmerAndBubbles(simTimeSec, nightMode, sunsetMode)
+                        if (effectiveSeason == GardenSeason.AUTUMN) {
+                            drawFloatingAutumnLeaves(simTimeSec)
+                        }
+                        feedTarget?.let { ft -> drawKoiFoodPellets(ft.xFrac, ft.yFrac, feedProgress) }
 
-                        // 8. Surface Floating Elements: Lotuses, Floating Lantern, & Pond Ducklings
+                        // 8. Surface Floating Elements: Lotuses, Autonomous Hopping Frog, Floating Lantern, & Pond Ducklings
                         drawLotusSprites(lotusPink, lotusGold, gardenState.lotusCount, phase, surfaceFilter)
+                        if (showFrog) {
+                            drawPondFrogSprite(frogBitmap, sim.frogX, sim.frogY, simTimeSec, liveFrogHop, sim.frogFacingRight, surfaceFilter)
+                        }
                         if (GardenBloom.FLOATING_LANTERN in gardenState.blooms) {
                             drawFloatingLanternSprite(floatingLantern, phase)
                         }
@@ -593,15 +896,27 @@ internal fun JapaneseGardenScene(
                             drawSwimmingDucklings(duckBitmap, ducklingBitmap, phase, surfaceFilter)
                         }
 
-                        // 9. Shoreline Structures & Companions (Shishi-odoshi Bamboo Fountain, Cat, Turtle, Crane)
+                        // 9. Shoreline Structures & Living Companions (Shishi-odoshi, Zen Cairn, Cat + Night Zzz, Living Kitsune, Turtle, Crane)
                         if (style.structure == GardenStructure.BAMBOO_FOUNTAIN) {
                             drawShishiOdoshiFountain(fountainBitmap, phase, surfaceFilter)
                         }
+                        if (showCairn) {
+                            drawZenCairnSprite(cairnBitmap, gardenState.cairnStones, surfaceFilter)
+                        }
+                        if (showKitsune) {
+                            drawLivingKitsuneSprite(kitsuneBitmap, sim.kitsune, simTimeSec, nightMode, surfaceFilter)
+                        }
                         when (style.companion) {
-                            GardenCompanion.CAT -> drawSleepingCat(catBitmap, sway, surfaceFilter)
+                            GardenCompanion.CAT -> {
+                                drawSleepingCat(catBitmap, sway, surfaceFilter)
+                                if (nightMode) drawSleepZzz(w * 0.17f, h * 0.67f, simTimeSec, true)
+                            }
                             GardenCompanion.TURTLE -> drawPondTurtle(turtleBitmap, sway, surfaceFilter)
                             GardenCompanion.CRANE -> drawJapaneseCrane(craneBitmap, sway, surfaceFilter)
                             else -> {}
+                        }
+                        if (companionReactProgress < 1f) {
+                            drawCompanionReaction(companionReactPos.first, companionReactPos.second - 0.06f, companionReactProgress)
                         }
 
                         // 10. Time Capsule Keepsake Box nestled beside the stepping stones (glows when ready!)
@@ -609,49 +924,60 @@ internal fun JapaneseGardenScene(
                             drawTimeCapsuleChest(capsuleBoxBitmap, readyCapsules > 0, phase, surfaceFilter)
                         }
 
-                        // 11. Your Planted Habits on the Foreground Lawn + Live Watering Shower!
+                        // 11. Your Planted Habits on the Foreground Lawn (swaying with unified wind gust!) + Live Watering Shower!
                         slots.sortedBy { it.yFrac }.forEach { slot ->
-                            val bmp = plantBitmaps.getValue(plantStageDrawable(slot.plant.stage))
+                            val habit = slot.stats.progress.habit
+                            val chosenSpecies = (habitSpecies[habit.id] ?: HabitPlantSpecies.AUTO)
+                                .resolve(habit.resolvedRpgAttribute())
+                            val bmpRes = habitSpeciesDrawable(chosenSpecies, slot.plant.stage)
+                            val bmp = plantBitmaps.getValue(bmpRes)
+                            val effectiveFilter = if (chosenSpecies == HabitPlantSpecies.CLASSIC) plantFilter else surfaceFilter
                             drawGhibliPlantedHabit(
                                 slot = slot,
                                 bitmap = bmp,
                                 potStyle = style.pot,
-                                selected = slot.stats.progress.habit.id == selectedHabitId,
+                                selected = habit.id == selectedHabitId,
                                 doneToday = slot.stats.progress.doneToday,
-                                sway = sway,
+                                sway = windGust,
                                 phase = phase,
-                                colorFilter = plantFilter,
+                                colorFilter = effectiveFilter,
                             )
-                            if (slot.stats.progress.habit.id == wateringHabitId && waterAnimProgress < 1f) {
+                            if (habit.id == wateringHabitId && waterAnimProgress < 1f) {
                                 drawWateringShower(slot, waterAnimProgress)
                             }
                         }
 
-                        // 12. Seasonal Particles (Sakura / Momiji / Snow) & Mood-Responsive Zen Rain / Vacation Mist
+                        // 12. Seasonal Particles + Interactive Sakura Burst + Winter Parallax Snow/Frost + Zen Rain / Vacation Mist
+                        if (petalBurstProgress < 1f) {
+                            drawSakuraPetalBurst(effectiveSeason, petalBurstProgress, windGust)
+                        }
                         if (zenRain) {
                             drawZenRain(phase)
                         } else {
                             drawSeasonalParticles(
-                                season = style.season,
+                                season = effectiveSeason,
                                 richness = gardenState.sakuraRichness,
                                 bloomed = GardenBloom.SAKURA_TREE in gardenState.blooms,
                                 phase = phase,
                             )
+                            if (effectiveSeason == GardenSeason.WINTER) {
+                                drawWinterFrostAndParallaxSnow(simTimeSec, windGust)
+                            }
                         }
                         if (vacationPaused) {
                             drawVacationMist(phase)
                         }
 
-                        // 13. Living Atmosphere: Butterflies, Turquoise Dragonfly, Fireflies, Sparkles
-                        if (GardenBloom.GARDEN_BUTTERFLIES in gardenState.blooms && style.season != GardenSeason.WINTER && !zenRain) {
+                        // 13. Living Atmosphere: Butterflies, Turquoise Dragonfly, Fireflies (extra on Full Moon!), Sparkles
+                        if (GardenBloom.GARDEN_BUTTERFLIES in gardenState.blooms && effectiveSeason != GardenSeason.WINTER && !zenRain) {
                             drawRealisticButterflies(butterflyBitmap, phase, surfaceFilter)
                         }
-                        if ((style.season == GardenSeason.SUMMER || GardenBloom.LOTUS_BLOOMS in gardenState.blooms) &&
-                            style.season != GardenSeason.WINTER && !zenRain
+                        if ((effectiveSeason == GardenSeason.SUMMER || GardenBloom.LOTUS_BLOOMS in gardenState.blooms) &&
+                            effectiveSeason != GardenSeason.WINTER && !zenRain
                         ) {
                             drawDragonfly(dragonflyBitmap, phase, surfaceFilter)
                         }
-                        if (style.decor == GardenDecor.FIREFLIES || allDoneToday || (nightMode && gardenState.unlockedBadges >= 3)) {
+                        if (style.decor == GardenDecor.FIREFLIES || allDoneToday || (nightMode && (lunarPhase.isFullMoon || gardenState.unlockedBadges >= 3))) {
                             drawFireflies(phase)
                         }
                         if (style.decor == GardenDecor.SPARKLES || radiantMood) {
@@ -668,10 +994,10 @@ internal fun JapaneseGardenScene(
                         )
                     }
 
-                    // Crisp floating frosted pills under each planted habit (shows today's hydration status!)
+                    // Crisp floating frosted pills under each planted habit (hidden in Fullscreen Zen Mode!)
                     val wPx = with(density) { canvasWidth.toPx() }
                     val hPx = with(density) { sceneHeight.toPx() }
-                    slots.forEach { slot ->
+                    if (!fullscreenMode) slots.forEach { slot ->
                         val habit = slot.stats.progress.habit
                         val selected = habit.id == selectedHabitId
                         val doneToday = slot.stats.progress.doneToday
@@ -745,6 +1071,126 @@ internal fun JapaneseGardenScene(
                                 color = Color.White,
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    // Floating quick-water bubble right above the selected habit when it needs watering today
+                    if (!fullscreenMode && onQuickWater != null) {
+                        val selSlot = slots.firstOrNull { it.stats.progress.habit.id == selectedHabitId }
+                        if (selSlot != null && !vacationPaused && !selSlot.stats.progress.doneToday &&
+                            selSlot.stats.progress.habit.weekdays.includes(selSlot.stats.progress.day)
+                        ) {
+                            val bx = (selSlot.xFrac * wPx).roundToInt()
+                            val by = ((selSlot.yFrac - 0.19f).coerceAtLeast(0.14f) * hPx).roundToInt()
+                            Box(
+                                Modifier
+                                    .offset { IntOffset(bx - 42.dp.roundToPx(), by - 14.dp.roundToPx()) }
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .border(1.5.dp, Color.White, CircleShape)
+                                    .clickable { onQuickWater(selSlot.stats.progress.habit.id) }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    "💧 Regar",
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    // Top-left D&D Hero sanctuary pill + Top-right Postcard & Fullscreen Zen controls
+                    if (!fullscreenMode) {
+                        if (onOpenHero != null) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(10.dp)
+                                    .clickable(onClick = onOpenHero),
+                                shape = CircleShape,
+                                color = Color(0xB8141E1C),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                            ) {
+                                Text(
+                                    "$heroAvatar Nvl $heroLevel",
+                                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        androidx.compose.foundation.layout.Row(
+                            Modifier.align(Alignment.TopEnd).padding(10.dp),
+                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (onToggleAudio != null) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clickable(onClick = onToggleAudio)
+                                        .semantics { contentDescription = if (audioEnabled) "Silenciar sonido zen" else "Activar sonido zen" },
+                                    shape = CircleShape,
+                                    color = Color(0xB8141C1B),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                ) {
+                                    Text(if (audioEnabled) "🔊" else "🔇", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 12.sp)
+                                }
+                            }
+                            if (onSharePostcard != null) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clickable(onClick = onSharePostcard)
+                                        .semantics { contentDescription = "Compartir postal del jardín" },
+                                    shape = CircleShape,
+                                    color = Color(0xB8141E1C),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                ) {
+                                    Text("📷", Modifier.padding(horizontal = 9.dp, vertical = 5.dp), fontSize = 12.sp)
+                                }
+                            }
+                            if (onOpenZenMode != null) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clickable(onClick = onOpenZenMode)
+                                        .semantics { contentDescription = "Modo Zen pantalla completa" },
+                                    shape = CircleShape,
+                                    color = Color(0xB8141E1C),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                ) {
+                                    Text(
+                                        "⛶ Zen",
+                                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Interactive Ghibli Toast Message (petting companion, shaking sakura, feeding koi, etc.)
+                    toastMsg?.let { message ->
+                        Surface(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = if (fullscreenMode) 64.dp else 46.dp, start = 16.dp, end = 16.dp),
+                            shape = CircleShape,
+                            color = Color(0xD916201D),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        ) {
+                            Text(
+                                message,
+                                Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
                         }
@@ -1545,7 +1991,7 @@ private fun DrawScope.drawSeasonalParticles(
     val w = size.width
     val h = size.height
     when (season) {
-        GardenSeason.SPRING -> {
+        GardenSeason.SPRING, GardenSeason.REAL_TIME -> {
             val count = if (bloomed) (7 + (richness * 7).roundToInt()) else 3
             val pink = Color(0xFFFFD6E5)
             for (i in 0 until count) {

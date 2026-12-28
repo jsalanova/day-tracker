@@ -15,6 +15,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,16 +59,22 @@ import com.diaadia.app.logic.GardenBackdrop
 import com.diaadia.app.logic.GardenBloom
 import com.diaadia.app.logic.GardenCompanion
 import com.diaadia.app.logic.GardenDecor
+import com.diaadia.app.logic.GardenPostcardExporter
 import com.diaadia.app.logic.GardenSeason
+import com.diaadia.app.logic.GardenSoundEngine
 import com.diaadia.app.logic.GardenStructure
 import com.diaadia.app.logic.GardenStyle
+import com.diaadia.app.logic.HabitPlantSpecies
 import com.diaadia.app.logic.HabitStats
 import com.diaadia.app.logic.PlantSpecies
 import com.diaadia.app.logic.PlantStage
 import com.diaadia.app.logic.PotStyle
 import com.diaadia.app.logic.buildJapaneseGardenState
+import com.diaadia.app.logic.computeTamagotchiStatus
 import com.diaadia.app.logic.gardenTotalPoints
+import com.diaadia.app.logic.lunarPhaseForDay
 import com.diaadia.app.logic.plant
+import com.diaadia.app.logic.resolvedRpgAttribute
 
 internal fun Context.gardenStyle(): GardenStyle {
     val prefs = getSharedPreferences("garden_style", Context.MODE_PRIVATE)
@@ -139,26 +147,96 @@ fun Garden(
     onOpenJournal: (() -> Unit)? = null,
     onOpenCapsules: (() -> Unit)? = null,
     onOpenMoment: (() -> Unit)? = null,
+    heroName: String = "Aventurero",
+    heroAvatar: String = "🧙",
+    heroLevel: Int = 1,
+    heroClass: String = "Aventurero",
+    pauseCount: Int = 0,
+    onOpenHero: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current.applicationContext
+    val activityContext = LocalContext.current
     val scope = rememberCoroutineScope()
     val style by remember(context) { context.observeGardenStyle() }.collectAsState(remember(context) { context.gardenStyle() })
+    val habitSpecies by remember(context) { context.observeHabitPlantSpecies() }.collectAsState(remember(context) { context.allHabitPlantSpecies() })
+    val plantOrder by remember(context) { context.observeGardenPlantOrder() }.collectAsState(remember(context) { context.gardenPlantOrder() })
+    var audioEnabled by remember { mutableStateOf(context.gardenAudioEnabled()) }
+    var careCount by remember(today) { mutableIntStateOf(context.gardenCareCountToday(today)) }
+    var onlyPending by rememberSaveable { mutableStateOf(false) }
     var gallery by rememberSaveable { mutableStateOf(false) }
     var customizing by rememberSaveable { mutableStateOf(false) }
+    var zenMode by rememberSaveable { mutableStateOf(false) }
     var bloomsExpanded by rememberSaveable { mutableStateOf(false) }
-    val statsList = remember(stats) { stats.toList() }
+    val rawStatsList = remember(stats, plantOrder) {
+        val list = stats.toList()
+        if (plantOrder.isEmpty()) list
+        else {
+            val rank = plantOrder.withIndex().associate { it.value to it.index }
+            list.sortedWith(compareBy({ rank[it.progress.habit.id] ?: Int.MAX_VALUE }, { it.progress.habit.id }))
+        }
+    }
+    val statsList = remember(rawStatsList, onlyPending, today) {
+        if (!onlyPending) rawStatsList
+        else rawStatsList.filter { !it.progress.doneToday && it.progress.habit.weekdays.includes(today) }.ifEmpty { rawStatsList }
+    }
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
     val selectedItem = statsList.firstOrNull { it.progress.habit.id == selectedId } ?: statsList.firstOrNull()
     val totalPoints = remember(stats, archivedStats) { (stats + archivedStats).gardenTotalPoints() }
-    val gardenState = remember(badges, totalPoints) { buildJapaneseGardenState(badges, totalPoints) }
-    val activeToday = remember(statsList, today) { statsList.filter { it.progress.habit.weekdays.includes(today) } }
+    val activeHabitsWithProgress = remember(rawStatsList) { rawStatsList.count { it.successes > 0 } }
+    val gardenState = remember(badges, totalPoints, heroLevel, activeHabitsWithProgress, pauseCount) {
+        buildJapaneseGardenState(badges, totalPoints, heroLevel, activeHabitsWithProgress, pauseCount)
+    }
+    val activeToday = remember(rawStatsList, today) { rawStatsList.filter { it.progress.habit.weekdays.includes(today) } }
     val wateredToday = remember(activeToday) { activeToday.count { it.progress.doneToday } }
+    val pendingTodayCount = (activeToday.size - wateredToday).coerceAtLeast(0)
     val allDoneToday = !vacationPaused && activeToday.isNotEmpty() && wateredToday == activeToday.size
+    val effectiveBackdrop = style.backdrop.resolveForHour(java.time.LocalTime.now().hour)
+    val isNightNow = effectiveBackdrop == GardenBackdrop.NIGHT
+    val isRainNow = style.syncMoodWeather && (todayMood == Mood.LOW || todayMood == Mood.VERY_LOW)
+    val companionDisplayName = when {
+        style.companion == GardenCompanion.KITSUNE || (style.companion == GardenCompanion.NONE && GardenBloom.KITSUNE_SPIRIT in gardenState.blooms) -> "Kitsune"
+        style.companion != GardenCompanion.NONE -> style.companion.label
+        else -> "Tu estanque"
+    }
+    val tamagotchi = remember(wateredToday, activeToday.size, careCount, companionDisplayName, isNightNow) {
+        computeTamagotchiStatus(wateredToday, activeToday.size, careCount, companionDisplayName, isNightNow)
+    }
+    val lunarPhase = remember(today) { lunarPhaseForDay(today) }
+
+    LaunchedEffect(audioEnabled, isRainNow) {
+        if (audioEnabled) GardenSoundEngine.startAmbient(scope, isRainNow)
+        else GardenSoundEngine.stopAmbient()
+    }
+    DisposableEffect(Unit) {
+        onDispose { GardenSoundEngine.stopAmbient() }
+    }
+
+    fun toggleAudio() {
+        val next = !audioEnabled
+        audioEnabled = next
+        context.saveGardenAudioEnabled(next)
+    }
 
     var wateringHabitId by remember { mutableStateOf<Long?>(null) }
     var wateringSeq by remember { mutableIntStateOf(0) }
 
     if (gallery) StageGallery(style) { gallery = false }
+    if (zenMode) {
+        ZenGardenFullscreenDialog(
+            stats = rawStatsList,
+            gardenState = gardenState,
+            style = style,
+            habitSpecies = habitSpecies,
+            todayMood = todayMood,
+            vacationPaused = vacationPaused,
+            allDoneToday = allDoneToday,
+            heroAvatar = heroAvatar,
+            heroLevel = heroLevel,
+            audioEnabled = audioEnabled,
+            onToggleAudio = ::toggleAudio,
+            onDismiss = { zenMode = false },
+        )
+    }
     if (customizing) {
         GardenCustomizerDialog(style, totalPoints, dismiss = { customizing = false }) { updated ->
             context.saveGardenStyle(updated)
@@ -218,7 +296,7 @@ fun Garden(
                         if (onOpenMoment != null) {
                             OutlinedButton(onOpenMoment, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp),
                                 modifier = Modifier.heightIn(min = 34.dp)) {
-                                Text("🫧 Respirar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                                Text("🫁 Respirar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -240,7 +318,90 @@ fun Garden(
                     sealedCapsules = sealedCapsules,
                     readyCapsules = readyCapsules,
                     onOpenCapsules = onOpenCapsules,
+                    habitSpecies = habitSpecies,
+                    onQuickWater = if (onWater != null) { id ->
+                        val target = statsList.firstOrNull { it.progress.habit.id == id }?.progress
+                        if (target != null) {
+                            val delta = if (target.canConfirm) 0 else target.habit.effectiveStep
+                            onWater(target.habit, delta)
+                            wateringHabitId = id
+                            wateringSeq++
+                        }
+                    } else null,
+                    heroAvatar = heroAvatar,
+                    heroLevel = heroLevel,
+                    onOpenHero = onOpenHero,
+                    onOpenZenMode = { zenMode = true },
+                    audioEnabled = audioEnabled,
+                    onToggleAudio = ::toggleAudio,
+                    onCareInteraction = { careCount = context.incrementGardenCareToday(today) },
+                    onSharePostcard = {
+                        runCatching {
+                            val uri = GardenPostcardExporter.createPostcardUri(
+                                context = activityContext,
+                                style = style,
+                                gardenState = gardenState,
+                                stats = statsList,
+                                wateredToday = wateredToday,
+                                activeToday = activeToday.size,
+                                heroName = heroName,
+                                heroAvatar = heroAvatar,
+                                heroLevel = heroLevel,
+                                heroClass = heroClass,
+                                today = today,
+                            )
+                            GardenPostcardExporter.sharePostcard(activityContext, uri)
+                        }
+                    },
                 )
+            }
+
+            // Tamagotchi Living Companion Mood Bar (compact & cozy!)
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(tamagotchi.emoji, style = MaterialTheme.typography.titleLarge)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(tamagotchi.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                if (isNightNow) {
+                                    Text(
+                                        "· ${lunarPhase.label}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            Text(
+                                tamagotchi.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            LinearProgressIndicator(
+                                progress = { tamagotchi.happiness },
+                                modifier = Modifier.fillMaxWidth().height(5.dp),
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                drawStopIndicator = {},
+                            )
+                        }
+                        if (pendingTodayCount > 0) {
+                            FilterChip(
+                                selected = onlyPending,
+                                onClick = { onlyPending = !onlyPending },
+                                label = { Text("💧 $pendingTodayCount", maxLines = 1, softWrap = false) },
+                            )
+                        }
+                    }
+                }
             }
 
             // Live app-integration strip: Diario mood weather + Time Capsules shortcut
@@ -255,7 +416,7 @@ fun Garden(
                                     Mood.NEUTRAL -> "😐 Tarde tranquila · Diario"
                                     Mood.LOW -> "🌧️ Lluvia zen suave · Diario"
                                     Mood.VERY_LOW -> "🌧️ Lluvia tranquila · Diario"
-                                    null -> "💭 Registrar ánimo de hoy"
+                                    null -> "🌤️ Registrar ánimo de hoy"
                                 }
                                 AssistChip(
                                     onClick = onOpenJournal,
@@ -314,6 +475,8 @@ fun Garden(
                     val plant = remember(selectedItem) { selectedItem.plant() }
                     val accent = Color(habit.color)
                     val activeHabitToday = !vacationPaused && habit.weekdays.includes(today)
+                    val selectedSpeciesPref = habitSpecies[habit.id] ?: HabitPlantSpecies.AUTO
+                    val resolvedSpecies = selectedSpeciesPref.resolve(habit.resolvedRpgAttribute())
                     Card(
                         onClick = { open(habit.id) },
                         shape = RoundedCornerShape(22.dp),
@@ -325,7 +488,13 @@ fun Garden(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                RealisticPlantPreview(plant.stage, style, Modifier.size(76.dp))
+                                RealisticPlantPreview(
+                                    stage = plant.stage,
+                                    style = style,
+                                    modifier = Modifier.size(76.dp),
+                                    habitSpecies = resolvedSpecies,
+                                    habitColor = accent,
+                                )
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
                                         "${habit.emoji} ${habit.name}",
@@ -428,6 +597,53 @@ fun Garden(
                                     Text("Historial →", maxLines = 1, softWrap = false)
                                 }
                             }
+                            HorizontalDivider()
+                            val currentIdx = rawStatsList.indexOfFirst { it.progress.habit.id == habit.id }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "🌱 Especie (${resolvedSpecies.emoji} ${resolvedSpecies.label})",
+                                        Modifier.weight(1f),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (rawStatsList.size > 1 && currentIdx >= 0) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            OutlinedButton(
+                                                enabled = currentIdx > 0,
+                                                onClick = {
+                                                    val ids = rawStatsList.map { it.progress.habit.id }.toMutableList()
+                                                    val moved = ids.removeAt(currentIdx)
+                                                    ids.add(currentIdx - 1, moved)
+                                                    context.saveGardenPlantOrder(ids)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                modifier = Modifier.heightIn(min = 28.dp),
+                                            ) { Text("◀", style = MaterialTheme.typography.labelSmall) }
+                                            OutlinedButton(
+                                                enabled = currentIdx < rawStatsList.lastIndex,
+                                                onClick = {
+                                                    val ids = rawStatsList.map { it.progress.habit.id }.toMutableList()
+                                                    val moved = ids.removeAt(currentIdx)
+                                                    ids.add(currentIdx + 1, moved)
+                                                    context.saveGardenPlantOrder(ids)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                modifier = Modifier.heightIn(min = 28.dp),
+                                            ) { Text("▶", style = MaterialTheme.typography.labelSmall) }
+                                        }
+                                    }
+                                }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(HabitPlantSpecies.entries) { sp ->
+                                        FilterChip(
+                                            selected = selectedSpeciesPref == sp,
+                                            onClick = { context.saveHabitPlantSpecies(habit.id, sp) },
+                                            label = { Text("${sp.emoji} ${sp.label}", maxLines = 1, softWrap = false) },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -512,9 +728,9 @@ fun Garden(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Cómo crecen", style = MaterialTheme.typography.titleMedium)
+                    Text("Cómo funciona el jardín", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Cada objetivo cumplido suma 1 punto y cada 3 incumplimientos restan 1 punto a esa planta (nunca bajas de cero). Tus logros desbloquean flores de loto, koi dorados, linternas, el puente y el cerezo en flor.",
+                        "Cada objetivo cumplido suma 1 punto y cada 3 incumplimientos restan 1 punto a esa planta (nunca bajas de cero). Toca el agua (o doble toque para alimentar a los koi), sacude el cerezo, enciende la linterna Tōrō o acaricia a tu acompañante.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
