@@ -174,6 +174,7 @@ fun Garden(
     val bondXp by remember(context) { context.observeCompanionBondXp() }.collectAsState(remember(context) { context.companionBondXp() })
     val giftCollected by remember(context, today) { context.observeDailyGiftCollected(today) }.collectAsState(remember(context, today) { context.dailyGiftCollected(today) })
     var audioEnabled by remember { mutableStateOf(context.gardenAudioEnabled()) }
+    var is3DMode by remember { mutableStateOf(context.garden3DModeEnabled()) }
     var careCount by remember(today) { mutableIntStateOf(context.gardenCareCountToday(today)) }
     var careActionSeq by remember { mutableIntStateOf(0) }
     var careActionTrigger by remember { mutableStateOf<Pair<GardenCareAction, Int>?>(null) }
@@ -224,12 +225,27 @@ fun Garden(
     }
     val lunarPhase = remember(today) { lunarPhaseForDay(today) }
 
-    LaunchedEffect(audioEnabled, isRainNow) {
-        if (audioEnabled) GardenSoundEngine.startAmbient(scope, isRainNow)
-        else GardenSoundEngine.stopAmbient()
+    LaunchedEffect(audioEnabled, isRainNow, zenMode) {
+        if (zenMode) return@LaunchedEffect
+        if (audioEnabled) {
+            GardenSoundEngine.setSfxEnabled(true)
+            val mix = if (isRainNow) {
+                com.diaadia.app.logic.ZenSoundPreset.RAINY_REFUGE.mix
+            } else {
+                com.diaadia.app.logic.ZenSoundscapeEngine.loadSavedMix(context)
+                    .ifEmpty { com.diaadia.app.logic.ZenSoundPreset.ZEN_GARDEN.mix }
+            }
+            com.diaadia.app.logic.ZenSoundscapeEngine.applyMix(context, mix, persist = false)
+        } else {
+            GardenSoundEngine.setSfxEnabled(false)
+            com.diaadia.app.logic.ZenSoundscapeEngine.stopAll()
+        }
     }
     DisposableEffect(Unit) {
-        onDispose { GardenSoundEngine.stopAmbient() }
+        onDispose {
+            GardenSoundEngine.stopAmbient()
+            com.diaadia.app.logic.ZenSoundscapeEngine.stopAll()
+        }
     }
 
     fun toggleAudio() {
@@ -281,6 +297,9 @@ fun Garden(
             heroLevel = heroLevel,
             audioEnabled = audioEnabled,
             onToggleAudio = ::toggleAudio,
+            is3DMode = is3DMode,
+            companionDisplayName = companionDisplayName,
+            dailyEvent = dailyEvent,
             onDismiss = { zenMode = false },
         )
     }
@@ -346,7 +365,56 @@ fun Garden(
                         }
                     }
                     // Compact secondary links (clean & low visual weight)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        item {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.height(30.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(2.dp),
+                                ) {
+                                    Surface(
+                                        onClick = {
+                                            is3DMode = false
+                                            context.saveGarden3DModeEnabled(false)
+                                        },
+                                        shape = CircleShape,
+                                        color = if (!is3DMode) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    ) {
+                                        Text(
+                                            "🎨 2D",
+                                            Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (!is3DMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            is3DMode = true
+                                            context.saveGarden3DModeEnabled(true)
+                                        },
+                                        shape = CircleShape,
+                                        color = if (is3DMode) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    ) {
+                                        Text(
+                                            "🧊 3D",
+                                            Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (is3DMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         item {
                             OutlinedButton(
                                 onClick = { gallery = true },
@@ -392,71 +460,106 @@ fun Garden(
                 }
             }
 
-            // 2. Hero Living Ghibli Garden Sanctuary
+            // 2. Hero Living Ghibli Garden Sanctuary (2D Hand-Painted OR Interactive 3D Three.js!)
             item {
-                JapaneseGardenScene(
-                    stats = statsList,
-                    gardenState = gardenState,
-                    style = style,
-                    selectedHabitId = selectedItem?.progress?.habit?.id,
-                    onSelectHabit = { selectedId = it },
-                    todayMood = todayMood,
-                    vacationPaused = vacationPaused,
-                    allDoneToday = allDoneToday,
-                    wateringHabitId = wateringHabitId,
-                    wateringSeq = wateringSeq,
-                    sealedCapsules = sealedCapsules,
-                    readyCapsules = readyCapsules,
-                    onOpenCapsules = onOpenCapsules,
-                    habitSpecies = habitSpecies,
-                    onQuickWater = if (onWater != null) { id ->
-                        val target = statsList.firstOrNull { it.progress.habit.id == id }?.progress
-                        if (target != null) {
-                            val delta = if (target.canConfirm) 0 else target.habit.effectiveStep
-                            onWater(target.habit, delta)
-                            context.addCompanionBondXp(15, today, limitDailyCare = false)
-                            wateringHabitId = id
-                            wateringSeq++
-                        }
-                    } else null,
-                    heroAvatar = heroAvatar,
-                    heroLevel = heroLevel,
-                    onOpenHero = onOpenHero,
-                    onOpenZenMode = { zenMode = true },
-                    audioEnabled = audioEnabled,
-                    onToggleAudio = ::toggleAudio,
-                    onCareInteraction = {
+                val quickWaterAction: ((Long) -> Unit)? = if (onWater != null) { id ->
+                    val target = statsList.firstOrNull { it.progress.habit.id == id }?.progress
+                    if (target != null) {
+                        val delta = if (target.canConfirm) 0 else target.habit.effectiveStep
+                        onWater(target.habit, delta)
+                        context.addCompanionBondXp(15, today, limitDailyCare = false)
+                        wateringHabitId = id
+                        wateringSeq++
+                    }
+                } else null
+                val sharePostcardAction: () -> Unit = {
+                    runCatching {
+                        val uri = GardenPostcardExporter.createPostcardUri(
+                            context = activityContext,
+                            style = style,
+                            gardenState = gardenState,
+                            stats = statsList,
+                            wateredToday = wateredToday,
+                            activeToday = activeToday.size,
+                            heroName = heroName,
+                            heroAvatar = heroAvatar,
+                            heroLevel = heroLevel,
+                            heroClass = heroClass,
+                            today = today,
+                        )
+                        GardenPostcardExporter.sharePostcard(activityContext, uri)
+                    }
+                }
+                val careInteractionAction: () -> Unit = {
+                    careCount = context.incrementGardenCareToday(today)
+                    context.addCompanionBondXp(8, today, limitDailyCare = true)
+                }
+                val collectGiftAction: () -> Unit = {
+                    if (context.collectDailyGift(today)) {
                         careCount = context.incrementGardenCareToday(today)
-                        context.addCompanionBondXp(8, today, limitDailyCare = true)
-                    },
-                    companionDisplayName = companionDisplayName,
-                    careActionTrigger = careActionTrigger,
-                    dailyEvent = dailyEvent,
-                    dailyGiftAvailable = !giftCollected,
-                    onCollectDailyGift = {
-                        if (context.collectDailyGift(today)) {
-                            careCount = context.incrementGardenCareToday(today)
-                        }
-                    },
-                    onSharePostcard = {
-                        runCatching {
-                            val uri = GardenPostcardExporter.createPostcardUri(
-                                context = activityContext,
-                                style = style,
-                                gardenState = gardenState,
-                                stats = statsList,
-                                wateredToday = wateredToday,
-                                activeToday = activeToday.size,
-                                heroName = heroName,
-                                heroAvatar = heroAvatar,
-                                heroLevel = heroLevel,
-                                heroClass = heroClass,
-                                today = today,
-                            )
-                            GardenPostcardExporter.sharePostcard(activityContext, uri)
-                        }
-                    },
-                )
+                    }
+                }
+
+                if (is3DMode) {
+                    JapaneseGarden3DScene(
+                        stats = statsList,
+                        gardenState = gardenState,
+                        style = style,
+                        selectedHabitId = selectedItem?.progress?.habit?.id,
+                        onSelectHabit = { selectedId = it },
+                        todayMood = todayMood,
+                        vacationPaused = vacationPaused,
+                        allDoneToday = allDoneToday,
+                        wateringHabitId = wateringHabitId,
+                        wateringSeq = wateringSeq,
+                        habitSpecies = habitSpecies,
+                        onQuickWater = quickWaterAction,
+                        heroAvatar = heroAvatar,
+                        heroLevel = heroLevel,
+                        onOpenHero = onOpenHero,
+                        onOpenZenMode = { zenMode = true },
+                        audioEnabled = audioEnabled,
+                        onToggleAudio = ::toggleAudio,
+                        onCareInteraction = careInteractionAction,
+                        companionDisplayName = companionDisplayName,
+                        careActionTrigger = careActionTrigger,
+                        dailyEvent = dailyEvent,
+                        dailyGiftAvailable = !giftCollected,
+                        onCollectDailyGift = collectGiftAction,
+                        onSharePostcard = sharePostcardAction,
+                    )
+                } else {
+                    JapaneseGardenScene(
+                        stats = statsList,
+                        gardenState = gardenState,
+                        style = style,
+                        selectedHabitId = selectedItem?.progress?.habit?.id,
+                        onSelectHabit = { selectedId = it },
+                        todayMood = todayMood,
+                        vacationPaused = vacationPaused,
+                        allDoneToday = allDoneToday,
+                        wateringHabitId = wateringHabitId,
+                        wateringSeq = wateringSeq,
+                        sealedCapsules = sealedCapsules,
+                        readyCapsules = readyCapsules,
+                        onOpenCapsules = onOpenCapsules,
+                        habitSpecies = habitSpecies,
+                        onQuickWater = quickWaterAction,
+                        heroAvatar = heroAvatar,
+                        heroLevel = heroLevel,
+                        onOpenHero = onOpenHero,
+                        onOpenZenMode = { zenMode = true },
+                        audioEnabled = audioEnabled,
+                        onToggleAudio = ::toggleAudio,
+                        onCareInteraction = careInteractionAction,
+                        companionDisplayName = companionDisplayName,
+                        careActionTrigger = careActionTrigger,
+                        dailyEvent = dailyEvent,
+                        dailyGiftAvailable = !giftCollected,
+                        onCollectDailyGift = collectGiftAction,
+                        onSharePostcard = sharePostcardAction,
+                    )
+                }
             }
 
             // 3. Direct Tactile Tamagotchi Care Action Bar!

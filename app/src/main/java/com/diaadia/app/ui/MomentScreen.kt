@@ -3,8 +3,9 @@ package com.diaadia.app.ui
 import android.content.Context
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -22,9 +23,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.diaadia.app.data.Mood
+import com.diaadia.app.logic.ZenBreathingTechnique
+import com.diaadia.app.logic.ZenSoundPreset
+import com.diaadia.app.logic.ZenSoundscapeEngine
+import com.diaadia.app.logic.computeBreathingFrame
 import kotlinx.coroutines.delay
-import kotlin.math.PI
-import kotlin.math.cos
 
 private val DEFAULT_DISTRACTIONS = listOf(
     "Busca cinco cosas del mismo color a tu alrededor.",
@@ -33,20 +36,6 @@ private val DEFAULT_DISTRACTIONS = listOf(
     "Cambia de lugar y mira por la ventana unos instantes.",
     "Escribe a alguien con quien te apetezca hablar.",
 )
-
-private enum class BreathingPattern(
-    val label: String,
-    val inhaleSec: Int,
-    val holdInSec: Int,
-    val exhaleSec: Int,
-    val holdOutSec: Int,
-) {
-    GENTLE("Suave 4–6", 4, 0, 6, 0),
-    CALM_478("Calma 4–7–8", 4, 7, 8, 0),
-    BOX("Cuadrada 4–4–4–4", 4, 4, 4, 4);
-
-    val cycleMs: Long get() = (inhaleSec + holdInSec + exhaleSec + holdOutSec) * 1000L
-}
 
 private fun loadCustomDistractions(context: Context): List<String> {
     val raw = context.getSharedPreferences("moment_prefs", Context.MODE_PRIVATE)
@@ -68,9 +57,16 @@ fun MomentScreen(vm: HabitViewModel, onBack: () -> Unit) {
     var after by rememberSaveable { mutableStateOf<Mood?>(null) }
     var finishing by rememberSaveable { mutableStateOf(false) }
     var idea by rememberSaveable { mutableIntStateOf(0) }
-    var pattern by rememberSaveable { mutableStateOf(BreathingPattern.GENTLE) }
+    var pattern by rememberSaveable { mutableStateOf(ZenBreathingTechnique.CALM_46) }
+    var activePreset by remember { mutableStateOf<ZenSoundPreset?>(null) }
     var customIdeas by remember { mutableStateOf(loadCustomDistractions(context)) }
     var addingIdea by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (activePreset != null) ZenSoundscapeEngine.stopAll()
+        }
+    }
     val allIdeas = remember(customIdeas) { customIdeas + DEFAULT_DISTRACTIONS }
     val currentIdx = if (allIdeas.isEmpty()) 0 else idea % allIdeas.size
     val currentIdea = allIdeas.getOrElse(currentIdx) { DEFAULT_DISTRACTIONS.first() }
@@ -140,29 +136,46 @@ fun MomentScreen(vm: HabitViewModel, onBack: () -> Unit) {
                     style = MaterialTheme.typography.titleMedium,
                 )
                 MomentMood("¿Cómo te sientes al empezar?", before) { before = it }
-                MomentPanel("Respira a tu ritmo") {
-                    Text(
-                        "Vibración suave en cada cambio de fase para que puedas cerrar los ojos.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        BreathingPattern.entries.forEach { p ->
+                MomentPanel("Sonido de calma") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(ZenSoundPreset.entries) { preset ->
+                            val selected = activePreset == preset
                             FilterChip(
-                                selected = pattern == p,
-                                onClick = { pattern = p },
-                                label = { Text(p.label) },
+                                selected = selected,
+                                onClick = {
+                                    if (selected) {
+                                        activePreset = null
+                                        ZenSoundscapeEngine.stopAll()
+                                    } else {
+                                        activePreset = preset
+                                        ZenSoundscapeEngine.applyPreset(context, preset)
+                                    }
+                                },
+                                label = { Text("${preset.emoji} ${preset.label}", maxLines = 1, softWrap = false) },
                             )
                         }
                     }
-                    MomentTimer(breathing = true, pattern = pattern)
+                }
+                MomentPanel("Respira a tu ritmo") {
+                    Text(
+                        pattern.benefit,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(ZenBreathingTechnique.entries) { p ->
+                            FilterChip(
+                                selected = pattern == p,
+                                onClick = { pattern = p },
+                                label = { Text("${p.emoji} ${p.shortLabel}", maxLines = 1, softWrap = false) },
+                            )
+                        }
+                    }
+                    MomentTimer(breathing = true, pattern = pattern, playBowl = activePreset != null)
                 }
                 MomentPanel("Dame cinco minutos") {
                     Text("Deja la decisión para después. Mientras tanto, puedes probar una de las ideas de abajo.")
-                    MomentTimer(breathing = false, pattern = pattern)
+                    MomentTimer(breathing = false, pattern = pattern, playBowl = false)
                 }
                 MomentPanel("Cambia el foco") {
                     Text(currentIdea, style = MaterialTheme.typography.bodyLarge)
@@ -257,7 +270,7 @@ private fun MomentMood(question: String, selected: Mood?, choose: (Mood?) -> Uni
 }
 
 @Composable
-private fun ColumnScope.MomentTimer(breathing: Boolean, pattern: BreathingPattern) {
+private fun ColumnScope.MomentTimer(breathing: Boolean, pattern: ZenBreathingTechnique, playBowl: Boolean) {
     val duration = if (breathing) 60_000L else 300_000L
     var started by rememberSaveable { mutableStateOf<Long?>(null) }
     val start = started
@@ -286,7 +299,7 @@ private fun ColumnScope.MomentTimer(breathing: Boolean, pattern: BreathingPatter
         return
     }
     if (breathing) {
-        BreathingCircle(time, pattern, Modifier.align(Alignment.CenterHorizontally))
+        BreathingCircle(time, pattern, playBowl, Modifier.align(Alignment.CenterHorizontally))
     } else {
         LinearProgressIndicator(progress = { time.longValue.toFloat() / duration }, modifier = Modifier.fillMaxWidth())
     }
@@ -304,49 +317,24 @@ private fun ColumnScope.MomentTimer(breathing: Boolean, pattern: BreathingPatter
 }
 
 @Composable
-private fun BreathingCircle(time: LongState, pattern: BreathingPattern, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
+private fun BreathingCircle(time: LongState, pattern: ZenBreathingTechnique, playBowl: Boolean, modifier: Modifier) {
     val view = LocalView.current
-    val inhaleMs = pattern.inhaleSec * 1000L
-    val holdInEnd = inhaleMs + pattern.holdInSec * 1000L
-    val exhaleEnd = holdInEnd + pattern.exhaleSec * 1000L
-
-    val phaseLabel by remember(time, pattern) {
-        derivedStateOf {
-            val c = time.longValue % pattern.cycleMs
-            when {
-                c < inhaleMs -> "Inspira"
-                c < holdInEnd -> "Mantén"
-                c < exhaleEnd -> "Exhala"
-                else -> "Pausa"
-            }
-        }
+    val scope = rememberCoroutineScope()
+    val frame by remember(time, pattern) {
+        derivedStateOf { computeBreathingFrame(pattern, time.longValue) }
     }
+    val phaseKey = frame.cycleNumber * 10 + frame.phaseIndex
 
-    LaunchedEffect(phaseLabel) {
+    LaunchedEffect(phaseKey) {
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        if (playBowl) ZenSoundscapeEngine.playTibetanBowl(scope, frame.phase.kind)
     }
 
-    Box(modifier, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(178.dp)) {
-            val c = time.longValue % pattern.cycleMs
-            val expansion = when {
-                c < inhaleMs -> {
-                    val t = c.toDouble() / inhaleMs.coerceAtLeast(1L)
-                    (1.0 - cos(PI * t)) / 2.0
-                }
-                c < holdInEnd -> 1.0
-                c < exhaleEnd -> {
-                    val t = (c - holdInEnd).toDouble() / (pattern.exhaleSec * 1000L).coerceAtLeast(1L)
-                    (1.0 + cos(PI * t)) / 2.0
-                }
-                else -> 0.0
-            }.toFloat()
-            val radius = size.minDimension * (0.28f + 0.20f * expansion)
-            drawCircle(colors.primary.copy(alpha = 0.08f))
-            drawCircle(colors.primary.copy(alpha = 0.15f), radius)
-            drawCircle(colors.primaryContainer, radius * 0.9f)
-        }
-        Text(phaseLabel, style = MaterialTheme.typography.titleMedium, color = colors.onPrimaryContainer)
-    }
+    ZenBreathingLotusCanvas(
+        frame = frame,
+        totalPhases = pattern.phases.size,
+        darkBackdrop = false,
+        canvasSize = 186.dp,
+        modifier = modifier.padding(vertical = 4.dp),
+    )
 }

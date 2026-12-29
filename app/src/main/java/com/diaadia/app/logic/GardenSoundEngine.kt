@@ -27,6 +27,10 @@ object GardenSoundEngine {
         rainMode = rain
     }
 
+    fun setSfxEnabled(active: Boolean) {
+        enabled = active
+    }
+
     fun startAmbient(scope: CoroutineScope, isRain: Boolean) {
         enabled = true
         rainMode = isRain

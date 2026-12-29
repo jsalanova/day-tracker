@@ -579,10 +579,11 @@ class HabitJourneyTest {
             runBlocking { repo.entriesFor(repo.habits().single().id).firstOrNull()?.eventTimes?.size == 1 }
         }
 
-        // Moment screen breathing pattern + custom idea
+        // Moment screen soundscape + breathing pattern + custom idea
         tap("Necesito un momento")
-        awaitText("Calma 4–7–8")
-        tap("Calma 4–7–8")
+        awaitText("Sonido de calma")
+        awaitText("🌙 4–7–8")
+        tap("🌙 4–7–8")
         scrollTap("+ Mi idea")
         ui.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[0].performTextInput("Ducha fría")
         tap("Añadir")

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <link rel="icon" href="data:," />
+  <title>Mi Jardín 3D</title>
+  <script>
+    window.addEventListener('error', function (e) {
+      console.error('WIN_ERR: ' + e.message + ' @ ' + e.filename + ':' + e.lineno);
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      console.error('PROMISE_ERR: ' + (e.reason && e.reason.stack ? e.reason.stack : e.reason));
+    });
+  </script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #1a2422;
+      touch-action: none;
+      user-select: none;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #canvas-container {
+      width: 100vw;
+      height: 100vh;
+      position: fixed;
+      inset: 0;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #paper-grain {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      mix-blend-mode: multiply;
+      opacity: 0.24;
+      background-repeat: repeat;
+      background-size: 220px 220px;
+      z-index: 3;
+    }
+    #toast {
+      position: absolute;
+      top: 48px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      background: rgba(20, 30, 27, 0.84);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+      backdrop-filter: blur(6px);
+      z-index: 10;
+    }
+    #toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+    #hint {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      background: rgba(16, 24, 22, 0.62);
+      color: rgba(255, 255, 255, 0.92);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 10.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      pointer-events: none;
+      transition: opacity 0.6s ease;
+      z-index: 5;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./lib/three.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="canvas-container">
+    <div id="paper-grain"></div>
+    <div id="toast"></div>
+    <div id="hint">↻ Gira 360° · Zoom</div>
+  </div>
+  <script type="module" src="./garden3d.js"></script>
+</body>
+</html>
