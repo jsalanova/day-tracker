@@ -1,5 +1,7 @@
 package com.diaadia.app.ui
 
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -30,7 +33,13 @@ import com.diaadia.app.data.Mood
 import com.diaadia.app.data.TimeOfDay
 import com.diaadia.app.data.formatScaled
 import com.diaadia.app.data.parseScaled
+import com.diaadia.app.logic.BreathPhaseKind
 import com.diaadia.app.logic.HabitStats
+import com.diaadia.app.logic.INTERVAL_PRESETS
+import com.diaadia.app.logic.IntervalPhase
+import com.diaadia.app.logic.ZenSoundscapeEngine
+import com.diaadia.app.logic.computeIntervalFrame
+import com.diaadia.app.logic.formatClockHms
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -309,6 +318,8 @@ internal fun QuickMoodCheckInStrip(
     }
 }
 
+private enum class TimerTabMode { COUNTDOWN, STOPWATCH, INTERVALS }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HabitTimerDialog(
@@ -316,34 +327,94 @@ internal fun HabitTimerDialog(
     onDismiss: () -> Unit,
     onFinishMinutes: (Int) -> Unit,
 ) {
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val defaultMins = when {
         habit.timerMinutes > 0 -> habit.timerMinutes
         habit.unit.equals("min", ignoreCase = true) || habit.unit.equals("minutos", ignoreCase = true) ->
             habit.target.coerceIn(1, 180)
         else -> 15
     }
-    var stopwatch by remember { mutableStateOf(false) }
+    var mode by remember(habit.id) { mutableStateOf(TimerTabMode.COUNTDOWN) }
     var targetMinutes by remember(habit.id) { mutableIntStateOf(defaultMins) }
-    var elapsedSeconds by remember(habit.id) { mutableIntStateOf(0) }
+    var workSec by remember(habit.id) { mutableIntStateOf(40) }
+    var restSec by remember(habit.id) { mutableIntStateOf(20) }
+    var rounds by remember(habit.id) { mutableIntStateOf(8) }
+
+    // Real-clock state (survives screen lock with zero drift!)
     var running by remember(habit.id) { mutableStateOf(false) }
+    var accumulatedMs by remember(habit.id) { mutableLongStateOf(0L) }
+    var resumedAtRealtime by remember(habit.id) { mutableLongStateOf(0L) }
+    var elapsedSeconds by remember(habit.id) { mutableIntStateOf(0) }
+    var lastChimeKey by remember(habit.id) { mutableIntStateOf(-1) }
 
-    val totalTargetSeconds = targetMinutes * 60
-    val finished = !stopwatch && elapsedSeconds >= totalTargetSeconds
+    val intervalFrame = remember(workSec, restSec, rounds, elapsedSeconds) {
+        computeIntervalFrame(workSec, restSec, rounds, elapsedSeconds)
+    }
+    val totalTargetSeconds = when (mode) {
+        TimerTabMode.COUNTDOWN -> targetMinutes * 60
+        TimerTabMode.INTERVALS -> intervalFrame.totalDurationSec
+        TimerTabMode.STOPWATCH -> Int.MAX_VALUE
+    }
+    val finished = mode != TimerTabMode.STOPWATCH && elapsedSeconds >= totalTargetSeconds
 
-    LaunchedEffect(running, stopwatch, totalTargetSeconds) {
+    fun resetClock() {
+        running = false
+        accumulatedMs = 0L
+        resumedAtRealtime = 0L
+        elapsedSeconds = 0
+        lastChimeKey = -1
+    }
+
+    fun toggleClock() {
+        if (finished) resetClock()
+        if (running) {
+            accumulatedMs += SystemClock.elapsedRealtime() - resumedAtRealtime
+            running = false
+        } else {
+            resumedAtRealtime = SystemClock.elapsedRealtime()
+            running = true
+        }
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    LaunchedEffect(running, mode, totalTargetSeconds, resumedAtRealtime, accumulatedMs) {
+        if (!running) return@LaunchedEffect
         while (running) {
-            delay(1000L)
-            elapsedSeconds += 1
-            if (!stopwatch && elapsedSeconds >= totalTargetSeconds) {
+            val totalMs = accumulatedMs + (SystemClock.elapsedRealtime() - resumedAtRealtime)
+            val sec = (totalMs / 1000L).toInt().coerceAtLeast(0)
+            elapsedSeconds = sec
+            if (mode != TimerTabMode.STOPWATCH && sec >= totalTargetSeconds) {
+                accumulatedMs = totalTargetSeconds * 1000L
+                elapsedSeconds = totalTargetSeconds
                 running = false
+                ZenSoundscapeEngine.playTibetanBowl(scope, BreathPhaseKind.HOLD_FULL)
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                break
             }
+            delay(250L)
         }
     }
 
-    val displaySeconds = if (stopwatch) elapsedSeconds else (totalTargetSeconds - elapsedSeconds).coerceAtLeast(0)
-    val mins = displaySeconds / 60
-    val secs = displaySeconds % 60
-    val formatted = "%02d:%02d".format(mins, secs)
+    // Audio & haptic cue on every HIIT work/rest phase change!
+    LaunchedEffect(running, mode, intervalFrame.round, intervalFrame.phase) {
+        if (!running || mode != TimerTabMode.INTERVALS) return@LaunchedEffect
+        val key = intervalFrame.round * 10 + intervalFrame.phase.ordinal
+        if (key != lastChimeKey) {
+            if (lastChimeKey != -1) {
+                val cueKind = if (intervalFrame.phase == IntervalPhase.WORK) BreathPhaseKind.INHALE else BreathPhaseKind.EXHALE
+                ZenSoundscapeEngine.playTibetanBowl(scope, cueKind)
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            }
+            lastChimeKey = key
+        }
+    }
+
+    val displayText = when (mode) {
+        TimerTabMode.STOPWATCH -> formatClockHms(elapsedSeconds)
+        TimerTabMode.COUNTDOWN -> formatClockHms((totalTargetSeconds - elapsedSeconds).coerceAtLeast(0))
+        TimerTabMode.INTERVALS -> formatClockHms(intervalFrame.remainingInPhaseSec)
+    }
     val loggedMinutes = ((elapsedSeconds + 59) / 60).coerceAtLeast(if (elapsedSeconds > 0) 1 else 0)
     val accent = Color(habit.color)
 
@@ -359,27 +430,36 @@ internal fun HabitTimerDialog(
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     FilterChip(
-                        selected = !stopwatch,
-                        onClick = { stopwatch = false; running = false; elapsedSeconds = 0 },
+                        selected = mode == TimerTabMode.COUNTDOWN,
+                        onClick = { mode = TimerTabMode.COUNTDOWN; resetClock() },
                         label = { Text("Cuenta atrás") },
                     )
                     FilterChip(
-                        selected = stopwatch,
-                        onClick = { stopwatch = true; running = false; elapsedSeconds = 0 },
+                        selected = mode == TimerTabMode.STOPWATCH,
+                        onClick = { mode = TimerTabMode.STOPWATCH; resetClock() },
                         label = { Text("Cronómetro") },
                     )
+                    FilterChip(
+                        selected = mode == TimerTabMode.INTERVALS,
+                        onClick = { mode = TimerTabMode.INTERVALS; resetClock() },
+                        label = { Text("🔥 Intervalos") },
+                    )
                 }
-                if (!stopwatch && !running && elapsedSeconds == 0) {
+
+                if (mode == TimerTabMode.COUNTDOWN && !running && elapsedSeconds == 0) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        listOf(5, 10, 15, 25, 45).forEach { m ->
+                        listOf(5, 10, 15, 20, 30, 45).forEach { m ->
                             FilterChip(
                                 selected = targetMinutes == m,
                                 onClick = { targetMinutes = m },
@@ -388,41 +468,137 @@ internal fun HabitTimerDialog(
                         }
                     }
                 }
+
+                if (mode == TimerTabMode.INTERVALS && !running && elapsedSeconds == 0) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        INTERVAL_PRESETS.forEach { preset ->
+                            val activePreset = workSec == preset.workSec && restSec == preset.restSec && rounds == preset.rounds
+                            FilterChip(
+                                selected = activePreset,
+                                onClick = {
+                                    workSec = preset.workSec
+                                    restSec = preset.restSec
+                                    rounds = preset.rounds
+                                },
+                                label = { Text("${preset.emoji} ${preset.label}") },
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Trabajo", style = MaterialTheme.typography.labelSmall)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("−", Modifier.clickable { workSec = (workSec - 5).coerceAtLeast(10) }.padding(6.dp), fontWeight = FontWeight.Bold)
+                                    Text("${workSec}s", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    Text("+", Modifier.clickable { workSec = (workSec + 5).coerceAtMost(300) }.padding(6.dp), fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Surface(
+                            Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Descanso", style = MaterialTheme.typography.labelSmall)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("−", Modifier.clickable { restSec = (restSec - 5).coerceAtLeast(0) }.padding(6.dp), fontWeight = FontWeight.Bold)
+                                    Text("${restSec}s", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    Text("+", Modifier.clickable { restSec = (restSec + 5).coerceAtMost(180) }.padding(6.dp), fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Surface(
+                            Modifier.weight(0.9f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Rondas", style = MaterialTheme.typography.labelSmall)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("−", Modifier.clickable { rounds = (rounds - 1).coerceAtLeast(1) }.padding(6.dp), fontWeight = FontWeight.Bold)
+                                    Text("$rounds", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    Text("+", Modifier.clickable { rounds = (rounds + 1).coerceAtMost(30) }.padding(6.dp), fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (mode == TimerTabMode.INTERVALS) {
+                    val phaseColor = when (intervalFrame.phase) {
+                        IntervalPhase.WORK -> MaterialTheme.colorScheme.primary
+                        IntervalPhase.REST -> Color(0xFF2E7D6B)
+                        IntervalPhase.FINISHED -> MaterialTheme.colorScheme.tertiary
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = phaseColor.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            when (intervalFrame.phase) {
+                                IntervalPhase.WORK -> "🔥 TRABAJO · Ronda ${intervalFrame.round}/${intervalFrame.totalRounds}"
+                                IntervalPhase.REST -> "🧊 DESCANSO · Ronda ${intervalFrame.round}/${intervalFrame.totalRounds}"
+                                IntervalPhase.FINISHED -> "🏆 ¡${intervalFrame.totalRounds} rondas completadas!"
+                            },
+                            Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = phaseColor,
+                        )
+                    }
+                }
+
                 Text(
-                    formatted,
+                    displayText,
                     style = MaterialTheme.typography.displayMedium,
                     fontWeight = FontWeight.Bold,
                     color = if (finished) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 )
-                if (!stopwatch && totalTargetSeconds > 0) {
+
+                if (mode == TimerTabMode.COUNTDOWN && totalTargetSeconds > 0) {
                     LinearProgressIndicator(
                         progress = { (elapsedSeconds.toFloat() / totalTargetSeconds).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth().height(6.dp),
                         color = accent,
                         drawStopIndicator = {},
                     )
+                } else if (mode == TimerTabMode.INTERVALS) {
+                    LinearProgressIndicator(
+                        progress = { intervalFrame.phaseProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = if (intervalFrame.phase == IntervalPhase.WORK) accent else Color(0xFF2E7D6B),
+                        drawStopIndicator = {},
+                    )
+                    Text(
+                        "Total sesión: ${formatClockHms(intervalFrame.totalDurationSec)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
+
                 if (finished) {
                     Text(
-                        "¡Sesión completada! Guarda tus $targetMinutes min.",
+                        "¡Sesión completada! Guarda tus ${loggedMinutes.coerceAtLeast(1)} min.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            if (finished) elapsedSeconds = 0
-                            running = !running
-                        },
-                    ) {
+                    Button(onClick = ::toggleClock) {
                         Text(if (running) "Pausar" else if (elapsedSeconds > 0 && !finished) "Reanudar" else "Iniciar")
                     }
                     if (elapsedSeconds > 0) {
-                        OutlinedButton(
-                            onClick = { running = false; elapsedSeconds = 0 },
-                        ) {
+                        OutlinedButton(onClick = ::resetClock) {
                             Text("Reiniciar")
                         }
                     }
@@ -430,14 +606,17 @@ internal fun HabitTimerDialog(
             }
         },
         confirmButton = {
+            val saveMins = when {
+                mode == TimerTabMode.COUNTDOWN && finished -> targetMinutes
+                else -> loggedMinutes.coerceAtLeast(1)
+            }
             Button(
                 onClick = {
                     running = false
-                    onFinishMinutes(if (finished) targetMinutes else loggedMinutes.coerceAtLeast(1))
+                    onFinishMinutes(saveMins)
                 },
                 enabled = elapsedSeconds > 0,
             ) {
-                val saveMins = if (finished) targetMinutes else loggedMinutes.coerceAtLeast(1)
                 Text("Guardar $saveMins min")
             }
         },

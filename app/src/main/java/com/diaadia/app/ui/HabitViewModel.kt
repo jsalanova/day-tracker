@@ -148,7 +148,7 @@ class HabitViewModel(app: Application) : AndroidViewModel(app) {
     fun logCardioSession(habit: Habit, day: Long = today(), distanceScaled: Int, durationSeconds: Int, note: String = "") = viewModelScope.launch {
         val edit = repo.logCardioSession(habit.id, day, distanceScaled, durationSeconds, note) ?: return@launch
         val pace = com.diaadia.app.logic.computePaceSeconds(distanceScaled, habit.safeScale, durationSeconds)
-            ?.let { " · ${com.diaadia.app.logic.formatPace(it, habit.unit)}" }.orEmpty()
+            ?.let { " · ${com.diaadia.app.logic.formatCardioPaceOrSpeed(it, habit.unit, habit.name)}" }.orEmpty()
         notices.emit(Notice("🏃 ${habit.formatQuantity(distanceScaled)}$pace", edit, celebrate = true))
         refreshWidget()
     }
@@ -163,7 +163,8 @@ class HabitViewModel(app: Application) : AndroidViewModel(app) {
     ) = viewModelScope.launch {
         val edit = repo.logWorkoutSession(habit.id, day, workoutName, logs, durationSeconds, note) ?: return@launch
         val done = logs.count { it.done }
-        notices.emit(Notice("🏋️ $workoutName guardado ($done ejercicios)", edit, celebrate = done > 0))
+        val durPart = if (durationSeconds >= 60) " · ${com.diaadia.app.logic.formatSessionDuration(durationSeconds)}" else ""
+        notices.emit(Notice("🏋️ $workoutName guardado ($done ejercicios$durPart)", edit, celebrate = done > 0))
         refreshWidget()
     }
 

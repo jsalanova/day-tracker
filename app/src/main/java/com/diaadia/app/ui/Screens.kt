@@ -324,7 +324,9 @@ private fun HomeScreen(
     var quickEntryHabitId by remember { mutableStateOf<Long?>(null) }
     var timerHabitId by remember { mutableStateOf<Long?>(null) }
     var cardioHabitId by remember { mutableStateOf<Long?>(null) }
+    var liveCardioHabitId by remember { mutableStateOf<Long?>(null) }
     var workoutHabitId by remember { mutableStateOf<Long?>(null) }
+    var liveWorkoutHabitId by remember { mutableStateOf<Long?>(null) }
     var logTimeHabitId by remember { mutableStateOf<Long?>(null) }
     var showEveningCheckIn by remember { mutableStateOf(false) }
     var showHomeTemplates by remember { mutableStateOf(false) }
@@ -398,6 +400,19 @@ private fun HomeScreen(
             )
         }
     }
+    liveCardioHabitId?.let { hid ->
+        val item = selectedStats[hid]
+        if (item != null) {
+            LiveCardioSessionDialog(
+                stats = item,
+                onDismiss = { liveCardioHabitId = null },
+                onSave = { dist, durSec, note ->
+                    vm.logCardioSession(item.progress.habit, selectedDay, dist, durSec, note)
+                    liveCardioHabitId = null
+                },
+            )
+        }
+    }
     workoutHabitId?.let { hid ->
         val item = selectedStats[hid]
         if (item != null) {
@@ -408,6 +423,19 @@ private fun HomeScreen(
                 onSave = { wName, logs, note ->
                     vm.logWorkoutSession(item.progress.habit, selectedDay, wName, logs, 0, note)
                     workoutHabitId = null
+                },
+            )
+        }
+    }
+    liveWorkoutHabitId?.let { hid ->
+        val item = selectedStats[hid]
+        if (item != null) {
+            LiveStrengthWorkoutDialog(
+                stats = item,
+                onDismiss = { liveWorkoutHabitId = null },
+                onSave = { wName, logs, durSec, note ->
+                    vm.logWorkoutSession(item.progress.habit, selectedDay, wName, logs, durSec, note)
+                    liveWorkoutHabitId = null
                 },
             )
         }
@@ -871,7 +899,9 @@ private fun HomeScreen(
                                     onTimer = { timerHabitId = habit.id },
                                     onToggleSubtask = { idx -> vm.toggleSubtask(habit, activeDay, idx) },
                                     onCardioLog = { cardioHabitId = habit.id },
+                                    onLiveCardio = { liveCardioHabitId = habit.id },
                                     onWorkoutLog = { workoutHabitId = habit.id },
+                                    onLiveWorkout = { liveWorkoutHabitId = habit.id },
                                     onLogTime = { logTimeHabitId = habit.id },
                                 )
                             }
@@ -895,7 +925,9 @@ private fun HomeScreen(
                         onTimer = { timerHabitId = habit.id },
                         onToggleSubtask = { idx -> vm.toggleSubtask(habit, activeDay, idx) },
                         onCardioLog = { cardioHabitId = habit.id },
+                        onLiveCardio = { liveCardioHabitId = habit.id },
                         onWorkoutLog = { workoutHabitId = habit.id },
+                        onLiveWorkout = { liveWorkoutHabitId = habit.id },
                         onLogTime = { logTimeHabitId = habit.id },
                     )
                 }
@@ -935,7 +967,9 @@ private fun HomeScreen(
                                 onTimer = { timerHabitId = habit.id },
                                 onToggleSubtask = { idx -> vm.toggleSubtask(habit, activeDay, idx) },
                                 onCardioLog = { cardioHabitId = habit.id },
+                                onLiveCardio = { liveCardioHabitId = habit.id },
                                 onWorkoutLog = { workoutHabitId = habit.id },
+                                onLiveWorkout = { liveWorkoutHabitId = habit.id },
                                 onLogTime = { logTimeHabitId = habit.id },
                             )
                         }
@@ -965,7 +999,9 @@ private fun HomeScreen(
                             onTimer = { timerHabitId = habit.id },
                             onToggleSubtask = { idx -> vm.toggleSubtask(habit, activeDay, idx) },
                             onCardioLog = { cardioHabitId = habit.id },
+                            onLiveCardio = { liveCardioHabitId = habit.id },
                             onWorkoutLog = { workoutHabitId = habit.id },
+                            onLiveWorkout = { liveWorkoutHabitId = habit.id },
                             onLogTime = { logTimeHabitId = habit.id },
                         )
                     }
@@ -1020,7 +1056,9 @@ private fun DetailScreen(vm: HabitViewModel, id: Long, onBack: () -> Unit, onEdi
     var editingToday by remember(habit.id) { mutableStateOf(false) }
     var showTimer by remember(habit.id) { mutableStateOf(false) }
     var showCardioLog by remember(habit.id) { mutableStateOf(false) }
+    var showLiveCardio by remember(habit.id) { mutableStateOf(false) }
     var showWorkoutLog by remember(habit.id) { mutableStateOf(false) }
+    var showLiveWorkout by remember(habit.id) { mutableStateOf(false) }
     val color = Color(habit.color)
     val units = when (habit.goalType) {
         GoalType.WEEKLY -> "semanas"
@@ -1089,6 +1127,16 @@ private fun DetailScreen(vm: HabitViewModel, id: Long, onBack: () -> Unit, onEdi
             },
         )
     }
+    if (showLiveCardio) {
+        LiveCardioSessionDialog(
+            stats = stats,
+            onDismiss = { showLiveCardio = false },
+            onSave = { dist, durSec, note ->
+                vm.logCardioSession(habit, today, dist, durSec, note)
+                showLiveCardio = false
+            },
+        )
+    }
     if (showWorkoutLog) {
         WorkoutSessionDialog(
             stats = stats,
@@ -1097,6 +1145,16 @@ private fun DetailScreen(vm: HabitViewModel, id: Long, onBack: () -> Unit, onEdi
             onSave = { wName, logs, note ->
                 vm.logWorkoutSession(habit, today, wName, logs, 0, note)
                 showWorkoutLog = false
+            },
+        )
+    }
+    if (showLiveWorkout) {
+        LiveStrengthWorkoutDialog(
+            stats = stats,
+            onDismiss = { showLiveWorkout = false },
+            onSave = { wName, logs, durSec, note ->
+                vm.logWorkoutSession(habit, today, wName, logs, durSec, note)
+                showLiveWorkout = false
             },
         )
     }
@@ -1192,12 +1250,14 @@ private fun DetailScreen(vm: HabitViewModel, id: Long, onBack: () -> Unit, onEdi
                     stats = stats,
                     today = today,
                     onLogSession = { showCardioLog = true },
+                    onLiveSession = { showLiveCardio = true },
                 )
             }
             if (habit.trackingMode == TrackingMode.STRENGTH) {
                 StrengthStatsCard(
                     stats = stats,
                     onLogWorkout = { showWorkoutLog = true },
+                    onLiveWorkout = { showLiveWorkout = true },
                 )
             }
             if (habit.tracksEventTimes || stats.eventTimes.isNotEmpty()) {

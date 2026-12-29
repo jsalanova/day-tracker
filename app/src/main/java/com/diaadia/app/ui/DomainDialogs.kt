@@ -17,6 +17,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.diaadia.app.data.ExerciseLog
+import com.diaadia.app.data.GoalType
 import com.diaadia.app.data.Habit
 import com.diaadia.app.data.WorkoutPlan
 import com.diaadia.app.data.formatScaled
@@ -24,8 +25,12 @@ import com.diaadia.app.data.parseScaled
 import com.diaadia.app.logic.HabitStats
 import com.diaadia.app.logic.cardioSummary
 import com.diaadia.app.logic.computePaceSeconds
+import com.diaadia.app.logic.computeSpeedKmh
+import com.diaadia.app.logic.formatCardioPaceOrSpeed
 import com.diaadia.app.logic.formatPace
 import com.diaadia.app.logic.formatSessionDuration
+import com.diaadia.app.logic.formatSpeedKmh
+import com.diaadia.app.logic.prefersSpeedOverPace
 import com.diaadia.app.logic.prefilledLogsFor
 import com.diaadia.app.logic.projectProgress
 import com.diaadia.app.logic.strengthSummary
@@ -51,8 +56,20 @@ internal fun CardioLogDialog(
     val beforeDur = stats.durations[day] ?: 0
     val beforeNote = stats.notes[day].orEmpty()
 
+    val defaultSessionDist = remember(habit.id, day, stats.counts) {
+        beforeDist ?: if (habit.goalType == GoalType.WEEKLY || habit.goalType == GoalType.MONTHLY) {
+            stats.counts.entries.filter { it.value > 0 }.maxByOrNull { it.key }?.value
+                ?: when {
+                    prefersSpeedOverPace(habit.name) -> 15 * scale
+                    habit.unit.equals("km", true) -> 5 * scale
+                    else -> habit.effectiveStep * 5
+                }
+        } else {
+            habit.targetOn(day)
+        }
+    }
     var distInput by remember(habit.id, day) {
-        mutableStateOf(formatScaled(beforeDist ?: habit.targetOn(day), scale))
+        mutableStateOf(formatScaled(defaultSessionDist, scale))
     }
     var minsInput by remember(habit.id, day) {
         mutableStateOf(if (beforeDur > 0) (beforeDur / 60).toString() else "")
@@ -111,14 +128,20 @@ internal fun CardioLogDialog(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                val liveSpeed = if (valid && totalSeconds > 0) computeSpeedKmh(parsedDist!!, scale, totalSeconds, habit.unit) else null
                 if (livePace != null) {
                     Surface(
                         Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer,
                     ) {
+                        val speedPart = liveSpeed?.let { " · ${formatSpeedKmh(it)}" }.orEmpty()
                         Text(
-                            "⚡ Ritmo estimado: ${formatPace(livePace, habit.unit)}",
+                            if (prefersSpeedOverPace(habit.name) && liveSpeed != null) {
+                                "⚡ Velocidad media: ${formatSpeedKmh(liveSpeed)} (${formatPace(livePace, habit.unit)})"
+                            } else {
+                                "⚡ Ritmo estimado: ${formatPace(livePace, habit.unit)}$speedPart"
+                            },
                             Modifier.padding(10.dp),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
@@ -150,6 +173,7 @@ internal fun CardioStatsCard(
     stats: HabitStats,
     today: Long,
     onLogSession: () -> Unit,
+    onLiveSession: (() -> Unit)? = null,
 ) {
     val habit = stats.progress.habit
     val all = remember(stats) { stats.cardioSummary() }
@@ -171,10 +195,18 @@ internal fun CardioStatsCard(
                     )
                 }
                 if (!habit.archived) {
-                    FilledTonalButton(
-                        onClick = onLogSession,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) { Text("+ Salida", maxLines = 1, softWrap = false) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (onLiveSession != null) {
+                            Button(
+                                onClick = onLiveSession,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) { Text("▶ En vivo", maxLines = 1, softWrap = false) }
+                        }
+                        FilledTonalButton(
+                            onClick = onLogSession,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) { Text("+ Salida", maxLines = 1, softWrap = false) }
+                    }
                 }
             }
             if (all.sessions == 0) {
@@ -200,9 +232,9 @@ internal fun CardioStatsCard(
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DomainMetricTile(
-                        title = "Ritmo medio",
-                        value = all.averagePaceSecondsPerUnit?.let { formatPace(it, habit.unit) } ?: "—",
-                        subtitle = all.bestPaceSecondsPerUnit?.let { "Mejor: ${formatPace(it, habit.unit)}" } ?: "Añade tiempo",
+                        title = if (prefersSpeedOverPace(habit.name)) "Velocidad media" else "Ritmo medio",
+                        value = all.averagePaceSecondsPerUnit?.let { formatCardioPaceOrSpeed(it, habit.unit, habit.name) } ?: "—",
+                        subtitle = all.bestPaceSecondsPerUnit?.let { "Mejor: ${formatCardioPaceOrSpeed(it, habit.unit, habit.name)}" } ?: "Añade tiempo",
                         modifier = Modifier.weight(1f),
                     )
                     DomainMetricTile(
@@ -218,7 +250,7 @@ internal fun CardioStatsCard(
                     all.recentSessions.forEach { s ->
                         val date = LocalDate.ofEpochDay(s.day).format(domainDateFmt)
                         val durPart = if (s.durationSeconds > 0) " · ${formatSessionDuration(s.durationSeconds)}" else ""
-                        val pacePart = s.paceSecondsPerUnit?.let { " · ${formatPace(it, habit.unit)}" }.orEmpty()
+                        val pacePart = s.paceSecondsPerUnit?.let { " · ${formatCardioPaceOrSpeed(it, habit.unit, habit.name)}" }.orEmpty()
                         Text(
                             "$date: ${habit.formatQuantity(s.distanceScaled)}$durPart$pacePart",
                             style = MaterialTheme.typography.bodySmall,
@@ -326,11 +358,16 @@ internal fun WorkoutSessionDialog(
                                 }, onPlus = {
                                     logs = logs.toMutableList().apply { set(idx, log.copy(sets = (log.sets + 1).coerceAtMost(30))) }
                                 })
-                                CompactStepper("${log.reps} rep", onMinus = {
-                                    logs = logs.toMutableList().apply { set(idx, log.copy(reps = (log.reps - 1).coerceAtLeast(1))) }
-                                }, onPlus = {
-                                    logs = logs.toMutableList().apply { set(idx, log.copy(reps = (log.reps + 1).coerceAtMost(200))) }
-                                })
+                                val repStep = if (log.isTimed) 5 else 1
+                                CompactStepper(
+                                    if (log.isTimed) "${log.reps} s" else "${log.reps} rep",
+                                    onMinus = {
+                                        logs = logs.toMutableList().apply { set(idx, log.copy(reps = (log.reps - repStep).coerceAtLeast(if (log.isTimed) 5 else 1))) }
+                                    },
+                                    onPlus = {
+                                        logs = logs.toMutableList().apply { set(idx, log.copy(reps = (log.reps + repStep).coerceAtMost(600))) }
+                                    },
+                                )
                                 CompactStepper(
                                     if (log.weightTenths == 0) "0 kg" else "${formatScaled(log.weightTenths, 10)} kg",
                                     onMinus = {
@@ -426,6 +463,7 @@ private fun CompactStepper(
 internal fun StrengthStatsCard(
     stats: HabitStats,
     onLogWorkout: () -> Unit,
+    onLiveWorkout: (() -> Unit)? = null,
 ) {
     val habit = stats.progress.habit
     val summary = remember(stats) { stats.strengthSummary() }
@@ -450,10 +488,18 @@ internal fun StrengthStatsCard(
                     }
                 }
                 if (!habit.archived) {
-                    FilledTonalButton(
-                        onClick = onLogWorkout,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) { Text("Entrenar", maxLines = 1, softWrap = false) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (onLiveWorkout != null) {
+                            Button(
+                                onClick = onLiveWorkout,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) { Text("▶ En vivo", maxLines = 1, softWrap = false) }
+                        }
+                        FilledTonalButton(
+                            onClick = onLogWorkout,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) { Text("Entrenar", maxLines = 1, softWrap = false) }
+                    }
                 }
             }
             if (summary.totalSessions == 0) {
@@ -513,8 +559,9 @@ internal fun StrengthStatsCard(
                     summary.recentSessions.forEach { rec ->
                         val date = LocalDate.ofEpochDay(rec.day).format(domainDateFmt)
                         val vol = if (rec.volumeKg > 0) " · ${rec.volumeKg} kg" else ""
+                        val dur = (stats.durations[rec.day] ?: 0).takeIf { it >= 60 }?.let { " · ${formatSessionDuration(it)}" }.orEmpty()
                         Text(
-                            "$date · ${rec.workoutName} (${rec.doneExercises}/${rec.totalExercises} ej.$vol)",
+                            "$date · ${rec.workoutName} (${rec.doneExercises}/${rec.totalExercises} ej.$vol$dur)",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }

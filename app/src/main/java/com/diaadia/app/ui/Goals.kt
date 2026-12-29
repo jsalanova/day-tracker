@@ -54,6 +54,7 @@ import com.diaadia.app.logic.dayMet
 import com.diaadia.app.logic.dayMark
 import com.diaadia.app.logic.DayMark
 import com.diaadia.app.logic.LimitState
+import com.diaadia.app.logic.formatCardioPaceOrSpeed
 import com.diaadia.app.logic.formatDurationMinutes
 import com.diaadia.app.logic.formatMinuteOfDay
 import com.diaadia.app.logic.formatPace
@@ -140,7 +141,9 @@ fun GoalCard(
     onTimer: (() -> Unit)? = null,
     onToggleSubtask: ((Int) -> Unit)? = null,
     onCardioLog: (() -> Unit)? = null,
+    onLiveCardio: (() -> Unit)? = null,
     onWorkoutLog: (() -> Unit)? = null,
+    onLiveWorkout: (() -> Unit)? = null,
     onLogTime: (() -> Unit)? = null,
 ) {
     val p = stats.progress
@@ -524,21 +527,32 @@ fun GoalCard(
                 val dur = stats.durations[today] ?: 0
                 val dist = p.todayCount ?: 0
                 val pace = computePaceSeconds(dist, habit.safeScale, dur)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (pace != null) {
                         Text(
-                            "⚡ ${formatPace(pace, habit.unit)}",
+                            "⚡ ${formatCardioPaceOrSpeed(pace, habit.unit, habit.name)}",
                             Modifier.weight(1f),
                             style = MaterialTheme.typography.labelMedium,
                             color = palette.primary,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
+                    if (onLiveCardio != null) {
+                        Button(
+                            onClick = onLiveCardio,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 32.dp),
+                        ) {
+                            Text("▶ En vivo", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
+                    }
                     FilledTonalButton(
                         onClick = onCardioLog,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.heightIn(min = 32.dp),
                     ) {
                         Text(if (dist > 0) "🏃 Editar salida" else "🏃 Registrar salida", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
@@ -548,18 +562,27 @@ fun GoalCard(
             if (activeToday && habit.trackingMode == TrackingMode.STRENGTH && onWorkoutLog != null) {
                 val loggedName = stats.workoutNames[today].orEmpty()
                 val loggedCount = stats.workoutLogs[today].orEmpty().count { it.done }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        if (loggedName.isNotBlank()) "✓ $loggedName ($loggedCount ej.)" else "Plan de fuerza listo",
+                        if (loggedName.isNotBlank()) "✓ $loggedName ($loggedCount ej.)" else "Plan listo",
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.labelMedium,
                         color = if (loggedName.isNotBlank()) palette.primary else palette.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (onLiveWorkout != null) {
+                        Button(
+                            onClick = onLiveWorkout,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 32.dp),
+                        ) {
+                            Text("▶ En vivo", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
+                    }
                     FilledTonalButton(
                         onClick = onWorkoutLog,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.heightIn(min = 32.dp),
                     ) {
                         Text(if (loggedName.isNotBlank()) "🏋️ Editar" else "🏋️ Entrenar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
@@ -567,8 +590,9 @@ fun GoalCard(
                 }
             }
             if (project != null) {
+                val projIcon = if (habit.trackingMode == TrackingMode.READING) "📖" else "🎯"
                 Text(
-                    "📖 ${project.name}: ${habit.formatAmount(project.completed)}/${habit.formatQuantity(project.target)} (${project.percent}%)",
+                    "$projIcon ${project.name}: ${habit.formatAmount(project.completed)}/${habit.formatQuantity(project.target)} (${project.percent}%)",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.primary,
                     maxLines = 1,
