@@ -1,13 +1,34 @@
 package com.diaadia.app.logic
 
+import com.diaadia.app.data.ALL_DAYS
 import com.diaadia.app.data.ExercisePlan
 import com.diaadia.app.data.GoalType
 import com.diaadia.app.data.Habit
 import com.diaadia.app.data.RpgAttribute
 import com.diaadia.app.data.TimeOfDay
 import com.diaadia.app.data.TrackingMode
+import com.diaadia.app.data.Weekdays
 import com.diaadia.app.data.WorkoutPlan
 import com.diaadia.app.data.formatScaled
+import java.text.Normalizer
+
+private const val WEEKDAYS_MON_FRI = 31 // L, M, X, J, V (bits 0..4)
+
+private val DIACRITICS_REGEX = Regex("\\p{Mn}+")
+
+internal fun normalizeSearchText(text: String): String =
+    Normalizer.normalize(text.trim(), Normalizer.Form.NFD)
+        .replace(DIACRITICS_REGEX, "")
+        .lowercase()
+
+enum class TemplateMechanicFilter(val label: String, val emoji: String) {
+    ALL("Todo", "✨"),
+    BUILD("Construir", "🌱"),
+    REDUCE("Límite máx.", "🎯"),
+    QUICK_TAP("1 toque", "⚡"),
+    TIMER("Con timer", "⏲"),
+    ROUTINE("Con pasos / rutina", "☑️"),
+}
 
 enum class TemplateCategory(val label: String, val emoji: String) {
     HEALTH("Salud", "💧"),
@@ -36,6 +57,10 @@ data class SmartTemplate(
     val timeOfDay: TimeOfDay = TimeOfDay.ANY,
     val cue: String = "",
     val everyNDays: Int = 0,
+    val weekdaysMask: Int = ALL_DAYS,
+    val suggestedReminderMinutes: Int = -1,
+    val defaultCents: Int = 0,
+    val defaultReference: Int = 0,
     val timerMinutes: Int = 0,
     val trackTimes: Boolean = false,
     val subtasks: List<String> = emptyList(),
@@ -86,44 +111,72 @@ data class SmartTemplate(
         if (timerMinutes > 0) add("⏲ ${timerMinutes}m")
         if (trackTimes || goalType == GoalType.MAXIMUM) add("⏱ Por horas")
         if (everyNDays >= 2) add("Cada $everyNDays días")
+        else if (weekdaysMask == WEEKDAYS_MON_FRI) add("📅 L–V")
+        else if (weekdaysMask != ALL_DAYS) add("📅 ${weekdaysMask.countOneBits()} d/sem")
+        if (defaultCents > 0) add("💰 Ahorro")
+        if (suggestedReminderMinutes in 0..1439) add("🔔 ${formatMinuteOfDay(suggestedReminderMinutes)}")
         if (subtasks.isNotEmpty()) add("☑️ ${subtasks.size} pasos")
         if (projectTarget > 0) add("🎯 Proyecto")
     }
 
     fun matches(query: String): Boolean {
-        val q = query.trim().lowercase()
+        val q = normalizeSearchText(query)
         if (q.isEmpty()) return true
-        return name.lowercase().contains(q) ||
-            summary.lowercase().contains(q) ||
-            unit.lowercase().contains(q) ||
-            category.label.lowercase().contains(q) ||
-            mode.label.lowercase().contains(q) ||
-            keywords.any { it.lowercase().contains(q) }
+        val tokens = q.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val haystack = normalizeSearchText(
+            buildString {
+                append(name).append(' ')
+                append(summary).append(' ')
+                append(unit).append(' ')
+                append(category.label).append(' ')
+                append(mode.label).append(' ')
+                append(cue).append(' ')
+                append(keywords.joinToString(" "))
+            }
+        )
+        return tokens.all { haystack.contains(it) }
     }
 
-    fun toHabit(today: Long): Habit = Habit(
-        name = name,
-        emoji = emoji,
-        color = color,
-        target = target,
-        goalType = goalType,
-        createdAt = today,
-        unit = if (goalType == GoalType.MINIMUM || goalType == GoalType.MAXIMUM) unit else "",
-        step = if (goalType == GoalType.MINIMUM || goalType == GoalType.MAXIMUM) step.coerceAtLeast(1) else 1,
-        timeOfDay = timeOfDay,
-        cue = cue,
-        everyNDays = everyNDays,
-        subtasks = subtasks,
-        timerMinutes = timerMinutes,
-        trackTimes = trackTimes || goalType == GoalType.MAXIMUM,
-        trackingMode = mode,
-        decimalScale = if (goalType == GoalType.MINIMUM || goalType == GoalType.MAXIMUM) scale else 1,
-        projectName = if (projectTarget > 0) projectName else "",
-        projectTarget = projectTarget,
-        projectStart = if (projectTarget > 0) today else 0L,
-        workoutPlans = if (mode == TrackingMode.STRENGTH) workoutPlans else emptyList(),
-        rpgAttribute = resolvedAttribute(),
-    )
+    fun matchesMechanic(filter: TemplateMechanicFilter): Boolean = when (filter) {
+        TemplateMechanicFilter.ALL -> true
+        TemplateMechanicFilter.BUILD -> goalType != GoalType.MAXIMUM
+        TemplateMechanicFilter.REDUCE -> goalType == GoalType.MAXIMUM
+        TemplateMechanicFilter.QUICK_TAP -> goalType == GoalType.MINIMUM && target == 1 && scale == 1 && unit.isBlank() && subtasks.isEmpty() && workoutPlans.isEmpty()
+        TemplateMechanicFilter.TIMER -> timerMinutes > 0
+        TemplateMechanicFilter.ROUTINE -> subtasks.isNotEmpty() || workoutPlans.isNotEmpty() || projectTarget > 0
+    }
+
+    fun toHabit(today: Long): Habit {
+        val keepMeasurement = goalType == GoalType.MINIMUM || goalType == GoalType.MAXIMUM ||
+            mode != TrackingMode.STANDARD || unit.isNotBlank()
+        return Habit(
+            name = name,
+            emoji = emoji,
+            color = color,
+            target = target,
+            goalType = goalType,
+            createdAt = today,
+            unit = if (keepMeasurement) unit else "",
+            weekdays = if (everyNDays < 2 && weekdaysMask != ALL_DAYS) Weekdays(mapOf(today to weekdaysMask)) else Weekdays(),
+            cents = defaultCents.toLong(),
+            reference = defaultReference,
+            reminderMinutes = suggestedReminderMinutes,
+            step = if (keepMeasurement) step.coerceAtLeast(1) else 1,
+            timeOfDay = timeOfDay,
+            cue = cue,
+            everyNDays = everyNDays,
+            subtasks = subtasks,
+            timerMinutes = timerMinutes,
+            trackTimes = trackTimes || goalType == GoalType.MAXIMUM,
+            trackingMode = mode,
+            decimalScale = if (keepMeasurement) scale else 1,
+            projectName = if (projectTarget > 0) projectName else "",
+            projectTarget = projectTarget,
+            projectStart = if (projectTarget > 0) today else 0L,
+            workoutPlans = if (mode == TrackingMode.STRENGTH) workoutPlans else emptyList(),
+            rpgAttribute = resolvedAttribute(),
+        )
+    }
 }
 
 object WorkoutPresets {
@@ -134,7 +187,7 @@ object WorkoutPresets {
                 ExercisePlan("Sentadilla", 3, 10, 400),
                 ExercisePlan("Flexiones / Press", 3, 12, 0),
                 ExercisePlan("Remo mancuerna", 3, 12, 160),
-                ExercisePlan("Plancha", 3, 45, 0),
+                ExercisePlan("Plancha", 3, 45, 0, isTimed = true),
             ),
         ),
     )
@@ -155,7 +208,7 @@ object WorkoutPresets {
                 ExercisePlan("Sentadilla", 4, 8, 500),
                 ExercisePlan("Peso muerto rumano", 4, 10, 450),
                 ExercisePlan("Zancadas", 3, 12, 200),
-                ExercisePlan("Plancha abdominal", 3, 45, 0),
+                ExercisePlan("Plancha abdominal", 3, 45, 0, isTimed = true),
             ),
         ),
     )
@@ -234,10 +287,11 @@ object SmartTemplateCatalog {
             name = "Dormir bien",
             emoji = "😴",
             color = SLATE,
-            summary = "Acostarte a tu hora para descansar con energía.",
+            summary = "Acostarte a tu hora con aviso nocturno suave para descansar con energía.",
             target = 1,
             timeOfDay = TimeOfDay.EVENING,
             cue = "A las 23:00",
+            suggestedReminderMinutes = 22 * 60 + 45,
             keywords = listOf("sueño", "descanso", "noche"),
             featured = true,
         ),
@@ -262,11 +316,12 @@ object SmartTemplateCatalog {
             name = "Medicación / vitaminas",
             emoji = "💊",
             color = TEAL,
-            summary = "Controla tus tomas diarias guardando la hora exacta.",
+            summary = "Controla tus tomas diarias con aviso matutino y hora exacta.",
             target = 1,
             unit = "toma",
             timeOfDay = TimeOfDay.MORNING,
             cue = "Con el desayuno",
+            suggestedReminderMinutes = 8 * 60 + 30,
             trackTimes = true,
             keywords = listOf("pastilla", "suplementos", "salud", "hora"),
         ),
@@ -304,6 +359,77 @@ object SmartTemplateCatalog {
             unit = "veces",
             keywords = listOf("dientes", "higiene", "salud"),
         ),
+        SmartTemplate(
+            id = "morning_sunlight",
+            category = TemplateCategory.HEALTH,
+            name = "Luz solar al despertar",
+            emoji = "🌞",
+            color = GOLD,
+            summary = "10 minutos de luz natural por la mañana para regular tu ritmo circadiano y energía.",
+            target = 10,
+            unit = "min",
+            step = 5,
+            timeOfDay = TimeOfDay.MORNING,
+            cue = "Al despertar",
+            timerMinutes = 10,
+            rpgAttribute = RpgAttribute.CON,
+            keywords = listOf("sol", "energia", "sueno", "ritmo circadiano", "aire libre", "despertar"),
+        ),
+        SmartTemplate(
+            id = "posture_breaks",
+            category = TemplateCategory.HEALTH,
+            name = "Pausas activas / postura",
+            emoji = "🪑",
+            color = TEAL,
+            summary = "4 descansos cortos de Lunes a Viernes para estirar cuello y descansar la vista.",
+            target = 4,
+            unit = "pausas",
+            weekdaysMask = WEEKDAYS_MON_FRI,
+            timerMinutes = 5,
+            rpgAttribute = RpgAttribute.CON,
+            keywords = listOf("espalda", "oficina", "ordenador", "trabajo", "cuello", "ergonomia", "teletrabajo"),
+        ),
+        SmartTemplate(
+            id = "daily_protein",
+            category = TemplateCategory.HEALTH,
+            name = "Proteína diaria (g)",
+            emoji = "🥚",
+            color = AMBER,
+            summary = "Alcanza tu objetivo de proteína sumando de 20 g en 20 g.",
+            target = 100,
+            unit = "g",
+            step = 20,
+            rpgAttribute = RpgAttribute.CON,
+            keywords = listOf("nutricion", "dieta", "musculo", "gym", "comida", "macros"),
+        ),
+        SmartTemplate(
+            id = "intermittent_fasting",
+            category = TemplateCategory.HEALTH,
+            name = "Ayuno intermitente",
+            emoji = "⏳",
+            color = INDIGO,
+            summary = "Registra tus horas de ayuno (ej. 16 h) y construye constancia sin extremos.",
+            target = 16,
+            unit = "h",
+            step = 1,
+            rpgAttribute = RpgAttribute.CON,
+            keywords = listOf("ayuno", "dieta", "adelgazar", "salud", "horas"),
+        ),
+        SmartTemplate(
+            id = "supplements_daily",
+            category = TemplateCategory.HEALTH,
+            name = "Creatina / Suplementos",
+            emoji = "⚡",
+            color = CYAN,
+            summary = "Toma diaria con recordatorio y hora exacta para no olvidarlo.",
+            target = 1,
+            unit = "toma",
+            timeOfDay = TimeOfDay.MORNING,
+            suggestedReminderMinutes = 9 * 60,
+            trackTimes = true,
+            rpgAttribute = RpgAttribute.CON,
+            keywords = listOf("creatina", "magnesio", "omega", "vitaminas", "gym", "suplementacion"),
+        ),
 
         // ── DEPORTE Y MOVIMIENTO ───────────────────────────────────────
         SmartTemplate(
@@ -323,8 +449,9 @@ object SmartTemplateCatalog {
             name = "Salir a correr",
             emoji = "🏃",
             color = AMBER,
-            summary = "Registra km con decimales, tiempo y ritmo automático min/km.",
-            target = 50,
+            summary = "3 días por semana a tu aire, registrando km con decimales, tiempo y ritmo min/km.",
+            target = 3,
+            goalType = GoalType.WEEKLY,
             unit = "km",
             mode = TrackingMode.CARDIO,
             scale = 10,
@@ -338,8 +465,9 @@ object SmartTemplateCatalog {
             name = "Entrenar fuerza",
             emoji = "🏋️",
             color = INDIGO,
-            summary = "Plan rotativo Torso / Pierna con series, reps, peso y progresión.",
-            target = 1,
+            summary = "4 días/sem flexibles con plan rotativo Torso / Pierna, series, reps y progresión.",
+            target = 4,
+            goalType = GoalType.WEEKLY,
             unit = "sesión",
             mode = TrackingMode.STRENGTH,
             workoutPlans = WorkoutPresets.TORSO_PIERNA,
@@ -366,8 +494,9 @@ object SmartTemplateCatalog {
             name = "Rutina Push / Pull / Legs",
             emoji = "🔥",
             color = ROSE,
-            summary = "Plan de 3 sesiones rotativas (Empuje, Tirón y Pierna).",
-            target = 1,
+            summary = "3 días/sem flexibles con sesiones rotativas de Empuje, Tirón y Pierna.",
+            target = 3,
+            goalType = GoalType.WEEKLY,
             unit = "sesión",
             mode = TrackingMode.STRENGTH,
             workoutPlans = WorkoutPresets.PUSH_PULL_LEGS,
@@ -391,8 +520,9 @@ object SmartTemplateCatalog {
             name = "Caminata por distancia",
             emoji = "🥾",
             color = GREEN,
-            summary = "Mide tus paseos en km y tiempo con ritmo y acumulado mensual.",
-            target = 40,
+            summary = "4 días/sem midiendo tus paseos en km y tiempo con acumulado mensual.",
+            target = 4,
+            goalType = GoalType.WEEKLY,
             unit = "km",
             mode = TrackingMode.CARDIO,
             scale = 10,
@@ -405,13 +535,14 @@ object SmartTemplateCatalog {
             name = "Ciclismo",
             emoji = "🚴",
             color = BLUE,
-            summary = "Registra salidas en bici con distancia, duración y velocidad media.",
-            target = 150,
+            summary = "2 salidas por semana con distancia, duración y velocidad media en km/h.",
+            target = 2,
+            goalType = GoalType.WEEKLY,
             unit = "km",
             mode = TrackingMode.CARDIO,
             scale = 10,
             step = 10,
-            keywords = listOf("bicicleta", "bici", "cardio", "ruta"),
+            keywords = listOf("bicicleta", "bici", "cardio", "ruta", "velocidad"),
         ),
         SmartTemplate(
             id = "swimming",
@@ -419,8 +550,9 @@ object SmartTemplateCatalog {
             name = "Natación",
             emoji = "🏊",
             color = CYAN,
-            summary = "Controla tus metros o kilómetros nadados y tu ritmo en piscina.",
-            target = 10,
+            summary = "2 días/sem controlando tus kilómetros nadados y ritmo en piscina.",
+            target = 2,
+            goalType = GoalType.WEEKLY,
             unit = "km",
             mode = TrackingMode.CARDIO,
             scale = 10,
@@ -448,12 +580,43 @@ object SmartTemplateCatalog {
             name = "Practicar yoga",
             emoji = "🧘",
             color = PURPLE,
-            summary = "20 minutos de práctica con temporizador integrado.",
-            target = 20,
+            summary = "3 días/sem flexibles de 20 minutos con temporizador integrado.",
+            target = 3,
+            goalType = GoalType.WEEKLY,
             unit = "min",
             step = 5,
             timerMinutes = 20,
-            keywords = listOf("pilates", "movilidad", "calma"),
+            keywords = listOf("pilates", "movilidad", "calma", "ansiedad", "estres"),
+        ),
+        SmartTemplate(
+            id = "daily_steps",
+            category = TemplateCategory.FITNESS,
+            name = "8.000 pasos diarios",
+            emoji = "🐾",
+            color = TEAL,
+            summary = "Objetivo activo de pasos diarios sumando de 1.000 en 1.000.",
+            target = 8000,
+            unit = "pasos",
+            step = 1000,
+            rpgAttribute = RpgAttribute.DEX,
+            keywords = listOf("caminar", "andar", "adelgazar", "salud", "pasos", "activo"),
+        ),
+        SmartTemplate(
+            id = "back_stretch",
+            category = TemplateCategory.FITNESS,
+            name = "Estirar espalda",
+            emoji = "🙆",
+            color = GREEN,
+            summary = "5 minutos de Lunes a Viernes para liberar tensión lumbar y cervical tras trabajar.",
+            target = 5,
+            unit = "min",
+            step = 5,
+            timeOfDay = TimeOfDay.AFTERNOON,
+            cue = "Al terminar de trabajar",
+            weekdaysMask = WEEKDAYS_MON_FRI,
+            timerMinutes = 5,
+            rpgAttribute = RpgAttribute.DEX,
+            keywords = listOf("espalda", "dolor", "oficina", "movilidad", "cuello", "lumbar", "teletrabajo"),
         ),
 
         // ── MENTE Y BIENESTAR ──────────────────────────────────────────
@@ -525,15 +688,20 @@ object SmartTemplateCatalog {
             keywords = listOf("sol", "aire libre", "desconectar"),
         ),
         SmartTemplate(
-            id = "social_connect",
+            id = "free_journaling",
             category = TemplateCategory.MIND,
-            name = "Llamar a alguien querido",
-            emoji = "❤️",
-            color = ROSE,
-            summary = "Mantén el contacto 2 días a la semana con familia o amigos.",
-            target = 2,
-            goalType = GoalType.WEEKLY,
-            keywords = listOf("amigos", "familia", "social", "vínculos"),
+            name = "Diario de pensamientos",
+            emoji = "📓",
+            color = PURPLE,
+            summary = "Vacía la mente 10 minutos escribiendo sin filtros para soltar estrés y ansiedad.",
+            target = 10,
+            unit = "min",
+            step = 5,
+            timeOfDay = TimeOfDay.EVENING,
+            cue = "Antes de dormir",
+            timerMinutes = 10,
+            rpgAttribute = RpgAttribute.WIS,
+            keywords = listOf("escribir", "diario", "ansiedad", "estres", "desahogo", "mente", "calma"),
         ),
 
         // ── LECTURA Y ESTUDIO ──────────────────────────────────────────
@@ -636,6 +804,20 @@ object SmartTemplateCatalog {
             goalType = GoalType.WEEKLY,
             keywords = listOf("programar", "curso", "aprender", "clases"),
         ),
+        SmartTemplate(
+            id = "creative_time",
+            category = TemplateCategory.LEARNING,
+            name = "Crear / Dibujar / Escribir",
+            emoji = "🎨",
+            color = ROSE,
+            summary = "20 minutos diarios dedicados a tu proyecto creativo con temporizador.",
+            target = 20,
+            unit = "min",
+            step = 5,
+            timerMinutes = 20,
+            rpgAttribute = RpgAttribute.INT,
+            keywords = listOf("creatividad", "arte", "dibujo", "escritura", "hobby", "fotografia"),
+        ),
 
         // ── REDUCIR Y CONTROLAR ────────────────────────────────────────
         SmartTemplate(
@@ -663,8 +845,26 @@ object SmartTemplateCatalog {
             target = 2,
             goalType = GoalType.MAXIMUM,
             unit = "ud",
+            defaultCents = 350,
+            defaultReference = 2,
             trackTimes = true,
             keywords = listOf("cerveza", "vino", "copas", "beber", "dejar", "consumo"),
+        ),
+        SmartTemplate(
+            id = "zero_alcohol_days",
+            category = TemplateCategory.REDUCE,
+            name = "0 alcohol (días limpios)",
+            emoji = "🫧",
+            color = TEAL,
+            summary = "Meta de abstinencia a 0 con confirmación en 1 toque, aguante y ahorro diario.",
+            target = 0,
+            goalType = GoalType.MAXIMUM,
+            unit = "ud",
+            defaultCents = 400,
+            defaultReference = 2,
+            trackTimes = true,
+            rpgAttribute = RpgAttribute.CON,
+            keywords = listOf("abstinencia", "sobriedad", "dejar alcohol", "cerveza", "vino", "limpio"),
         ),
         SmartTemplate(
             id = "reduce_smoking",
@@ -672,10 +872,12 @@ object SmartTemplateCatalog {
             name = "Reducir tabaco / vapeo",
             emoji = "🚭",
             color = SLATE,
-            summary = "Mide cuánto aguantas entre cada vez y retrasa la 1.ª hora del día.",
+            summary = "Mide cuánto aguantas entre cada vez, retrasa la 1.ª hora y calcula tu ahorro.",
             target = 5,
             goalType = GoalType.MAXIMUM,
             unit = "ud",
+            defaultCents = 30,
+            defaultReference = 10,
             trackTimes = true,
             keywords = listOf("fumar", "cigarros", "vaper", "nicotina", "dejar"),
         ),
@@ -685,10 +887,12 @@ object SmartTemplateCatalog {
             name = "Reducir cafeína",
             emoji = "☕",
             color = BROWN,
-            summary = "Límite de 2 tazas al día con control de horario para dormir mejor.",
+            summary = "Límite de 2 tazas al día con control de horario y ahorro en cafeterías.",
             target = 2,
             goalType = GoalType.MAXIMUM,
             unit = "tazas",
+            defaultCents = 180,
+            defaultReference = 3,
             trackTimes = true,
             keywords = listOf("café", "té", "energética", "cafeína"),
         ),
@@ -706,6 +910,20 @@ object SmartTemplateCatalog {
             keywords = listOf("chocolate", "bollería", "refresco", "dieta"),
         ),
         SmartTemplate(
+            id = "no_ultraprocessed",
+            category = TemplateCategory.REDUCE,
+            name = "Sin ultraprocesados",
+            emoji = "🍔",
+            color = AMBER,
+            summary = "Evita comida rápida y snacks industriales anotando cuándo surge la tentación.",
+            target = 0,
+            goalType = GoalType.MAXIMUM,
+            unit = "veces",
+            trackTimes = true,
+            rpgAttribute = RpgAttribute.CON,
+            keywords = listOf("comida basura", "dieta", "adelgazar", "nutricion", "salud", "fast food"),
+        ),
+        SmartTemplate(
             id = "impulse_spending",
             category = TemplateCategory.REDUCE,
             name = "Compras impulsivas",
@@ -717,6 +935,20 @@ object SmartTemplateCatalog {
             unit = "compras",
             trackTimes = true,
             keywords = listOf("dinero", "ahorro", "finanzas", "gastar"),
+        ),
+        SmartTemplate(
+            id = "no_snacking",
+            category = TemplateCategory.REDUCE,
+            name = "Sin picar entre horas",
+            emoji = "🍪",
+            color = TERRACOTTA,
+            summary = "Controla los antojos entre comidas o de noche anotando en qué hora aparecen.",
+            target = 0,
+            goalType = GoalType.MAXIMUM,
+            unit = "veces",
+            trackTimes = true,
+            rpgAttribute = RpgAttribute.CON,
+            keywords = listOf("ayuno", "dieta", "adelgazar", "comida", "noche", "antojos", "hambre"),
         ),
 
         // ── HOGAR Y PRODUCTIVIDAD ──────────────────────────────────────
@@ -752,11 +984,26 @@ object SmartTemplateCatalog {
             name = "Planificar el día",
             emoji = "📅",
             color = BLUE,
-            summary = "Define tus 3 prioridades cada mañana en 2 minutos.",
+            summary = "Define tus 3 prioridades de Lunes a Viernes en 2 minutos.",
             target = 1,
             timeOfDay = TimeOfDay.MORNING,
             cue = "Al sentarme a trabajar",
-            keywords = listOf("agenda", "tareas", "trabajo", "enfoque"),
+            weekdaysMask = WEEKDAYS_MON_FRI,
+            keywords = listOf("agenda", "tareas", "trabajo", "enfoque", "teletrabajo"),
+        ),
+        SmartTemplate(
+            id = "evening_routine",
+            category = TemplateCategory.PRODUCTIVITY,
+            name = "Rutina de noche",
+            emoji = "🌃",
+            color = INDIGO,
+            summary = "Cierra el día en calma con un checklist de 3 pasos para mañana.",
+            target = 1,
+            timeOfDay = TimeOfDay.EVENING,
+            cue = "30 min antes de acostarme",
+            subtasks = listOf("Preparar ropa / mochila", "Dejar el móvil lejos", "Lavarme cara y dientes"),
+            rpgAttribute = RpgAttribute.WIS,
+            keywords = listOf("noche", "dormir", "orden", "checklist", "descanso"),
         ),
         SmartTemplate(
             id = "cook_home",
@@ -770,15 +1017,69 @@ object SmartTemplateCatalog {
             keywords = listOf("comida", "ahorrar", "recetas", "cena"),
         ),
         SmartTemplate(
-            id = "monthly_finances",
+            id = "meal_prep",
             category = TemplateCategory.PRODUCTIVITY,
-            name = "Revisar finanzas",
-            emoji = "💰",
-            color = GOLD,
-            summary = "Meta mensual de 4 días al mes para revisar cuentas y ahorro.",
-            target = 4,
-            goalType = GoalType.MONTHLY,
-            keywords = listOf("dinero", "presupuesto", "ahorro", "mensual"),
+            name = "Preparar comidas (Meal prep)",
+            emoji = "🥗",
+            color = TEAL,
+            summary = "Organiza tus comidas de la semana en una sola sesión con checklist.",
+            target = 1,
+            goalType = GoalType.WEEKLY,
+            subtasks = listOf("Planificar menú semanal", "Hacer la compra", "Cocinar y guardar tuppers"),
+            rpgAttribute = RpgAttribute.CON,
+            keywords = listOf("tupper", "cocinar", "dieta", "ahorrar", "domingo", "menu"),
+        ),
+        SmartTemplate(
+            id = "no_snooze",
+            category = TemplateCategory.PRODUCTIVITY,
+            name = "No posponer la alarma",
+            emoji = "⏰",
+            color = AMBER,
+            summary = "Levántate al primer aviso para empezar el día con control y sin prisas.",
+            target = 1,
+            timeOfDay = TimeOfDay.MORNING,
+            cue = "Al sonar el despertador",
+            rpgAttribute = RpgAttribute.WIS,
+            keywords = listOf("despertar", "madrugar", "manana", "energia", "disciplina"),
+        ),
+        SmartTemplate(
+            id = "inbox_zero",
+            category = TemplateCategory.PRODUCTIVITY,
+            name = "Ordenar escritorio / correo",
+            emoji = "📥",
+            color = SLATE,
+            summary = "5 minutos de Lunes a Viernes para cerrar la jornada con todo en orden.",
+            target = 1,
+            timeOfDay = TimeOfDay.AFTERNOON,
+            cue = "Al cerrar el portátil",
+            weekdaysMask = WEEKDAYS_MON_FRI,
+            timerMinutes = 5,
+            rpgAttribute = RpgAttribute.CHA,
+            keywords = listOf("productividad", "trabajo", "email", "enfoque", "orden", "concentracion", "teletrabajo"),
+        ),
+        SmartTemplate(
+            id = "water_plants",
+            category = TemplateCategory.PRODUCTIVITY,
+            name = "Regar plantas de casa",
+            emoji = "🪴",
+            color = GREEN,
+            summary = "Cuida tus plantas cada 3 días sin que se te pase ningún riego.",
+            target = 1,
+            everyNDays = 3,
+            rpgAttribute = RpgAttribute.CHA,
+            keywords = listOf("plantas", "jardin", "hogar", "casa", "regar"),
+        ),
+        SmartTemplate(
+            id = "change_sheets",
+            category = TemplateCategory.PRODUCTIVITY,
+            name = "Cambiar sábanas",
+            emoji = "🛏️",
+            color = BLUE,
+            summary = "Mantenimiento semanal del dormitorio para dormir siempre fresco.",
+            target = 1,
+            goalType = GoalType.WEEKLY,
+            rpgAttribute = RpgAttribute.CHA,
+            keywords = listOf("cama", "hogar", "limpieza", "casa", "semanal"),
         ),
         SmartTemplate(
             id = "weekly_cleaning",
@@ -852,6 +1153,18 @@ object SmartTemplateCatalog {
             rpgAttribute = RpgAttribute.WIS,
             keywords = listOf("empatía", "comunicación", "relaciones", "pareja"),
         ),
+        SmartTemplate(
+            id = "walk_dog",
+            category = TemplateCategory.SOCIAL,
+            name = "Pasear al perro",
+            emoji = "🐕",
+            color = AMBER,
+            summary = "Registra tus paseos diarios con tu mascota y mantén la rutina.",
+            target = 2,
+            unit = "paseos",
+            rpgAttribute = RpgAttribute.CHA,
+            keywords = listOf("mascota", "perro", "paseo", "caminar", "aire libre"),
+        ),
 
         // ── FINANZAS PERSONALES ────────────────────────────────────────
         SmartTemplate(
@@ -916,6 +1229,18 @@ object SmartTemplateCatalog {
             rpgAttribute = RpgAttribute.INT,
             keywords = listOf("inversión", "educación", "dinero", "leer", "economía"),
         ),
+        SmartTemplate(
+            id = "monthly_finances",
+            category = TemplateCategory.FINANCE,
+            name = "Revisar finanzas",
+            emoji = "💰",
+            color = GOLD,
+            summary = "Meta mensual de 4 días al mes para revisar cuentas y ahorro.",
+            target = 4,
+            goalType = GoalType.MONTHLY,
+            rpgAttribute = RpgAttribute.WIS,
+            keywords = listOf("dinero", "presupuesto", "ahorro", "mensual", "cuentas"),
+        ),
     )
 
     val FEATURED: List<SmartTemplate> = ALL.filter { it.featured }
@@ -925,22 +1250,43 @@ object SmartTemplateCatalog {
             id = "pack_morning",
             emoji = "🌅",
             title = "Mañana con energía",
-            subtitle = "Hidratación, rutina y movimiento suave",
-            templateIds = listOf("water_glasses", "morning_routine", "stretching", "plan_day"),
+            subtitle = "Hidratación, luz solar, rutina y movimiento",
+            templateIds = listOf("water_glasses", "morning_sunlight", "morning_routine", "stretching"),
+        ),
+        RoutinePack(
+            id = "pack_antistress",
+            emoji = "🌿",
+            title = "Antiansiedad y enfoque",
+            subtitle = "Respiración, meditación, diario y menos móvil",
+            templateIds = listOf("breathing", "meditate", "free_journaling", "screen_time"),
+        ),
+        RoutinePack(
+            id = "pack_work_study",
+            emoji = "💻",
+            title = "Teletrabajo y estudio",
+            subtitle = "Enfoque Pomodoro, pausas activas y orden L–V",
+            templateIds = listOf("plan_day", "study_focus", "posture_breaks", "back_stretch", "inbox_zero"),
+        ),
+        RoutinePack(
+            id = "pack_home",
+            emoji = "🏡",
+            title = "Hogar sin estrés",
+            subtitle = "Orden diario, plantas, limpieza y comidas",
+            templateIds = listOf("tidy_10", "water_plants", "weekly_cleaning", "meal_prep"),
         ),
         RoutinePack(
             id = "pack_night",
             emoji = "🌙",
             title = "Descanso reparador",
-            subtitle = "Sin pantallas, lectura y buen sueño",
-            templateIds = listOf("sleep_good", "no_phone_bed", "read_chapters", "gratitude"),
+            subtitle = "Rutina nocturna, sin pantallas y lectura",
+            templateIds = listOf("evening_routine", "sleep_good", "no_phone_bed", "read_chapters"),
         ),
         RoutinePack(
             id = "pack_fitness",
             emoji = "💪",
             title = "Fuerza y cardio",
             subtitle = "Entrenamiento completo y pasos diarios",
-            templateIds = listOf("strength_full_body", "running", "walk_km", "water_liters"),
+            templateIds = listOf("strength_full_body", "running", "daily_steps", "water_liters"),
         ),
         RoutinePack(
             id = "pack_reduce",
@@ -964,10 +1310,35 @@ object SmartTemplateCatalog {
         query: String,
         category: TemplateCategory?,
         attribute: RpgAttribute? = null,
+        mechanic: TemplateMechanicFilter = TemplateMechanicFilter.ALL,
     ): List<SmartTemplate> = ALL.filter { tpl ->
         (category == null || tpl.category == category) &&
             (attribute == null || attribute == RpgAttribute.AUTO || tpl.resolvedAttribute() == attribute) &&
+            tpl.matchesMechanic(mechanic) &&
             tpl.matches(query)
+    }
+
+    /**
+     * Suggests the closest SmartTemplate while the user types a habit name (accent-insensitive).
+     */
+    fun suggestForName(input: String): SmartTemplate? {
+        val q = normalizeSearchText(input)
+        if (q.length < 3) return null
+        val scored = ALL.mapNotNull { tpl ->
+            val normName = normalizeSearchText(tpl.name)
+            val normKeywords = tpl.keywords.map(::normalizeSearchText)
+            val score = when {
+                normName == q -> 100
+                normName.startsWith(q) -> 85
+                normName.contains(q) -> 70
+                q.contains(normName) && normName.length >= 4 -> 65
+                normKeywords.any { it == q } -> 60
+                normKeywords.any { it.startsWith(q) && q.length >= 4 } -> 50
+                else -> 0
+            }
+            if (score > 0) tpl to (score + if (tpl.featured) 5 else 0) else null
+        }
+        return scored.maxByOrNull { it.second }?.first
     }
 }
 

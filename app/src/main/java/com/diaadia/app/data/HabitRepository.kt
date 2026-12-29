@@ -155,6 +155,11 @@ class HabitRepository private constructor(context: Context) {
                 db.execSQL("ALTER TABLE Habit ADD COLUMN rpgAttribute TEXT NOT NULL DEFAULT 'AUTO'")
             }
         })
+        .addMigrations(object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Template ADD COLUMN extraConfig TEXT NOT NULL DEFAULT ''")
+            }
+        })
         .build()
     private val dao = db.dao()
 

@@ -70,12 +70,44 @@ fun computePaceSeconds(distanceScaled: Int, scale: Int, durationSeconds: Int): I
     return (durationSeconds.toDouble() / units).roundToInt().coerceAtLeast(1)
 }
 
+fun computeSpeedKmh(distanceScaled: Int, scale: Int, durationSeconds: Int, unit: String = "km"): Double? {
+    if (distanceScaled <= 0 || durationSeconds <= 0) return null
+    val u = unit.trim().lowercase()
+    val km = when {
+        u == "km" || u.isEmpty() -> distanceScaled.toDouble() / scale.coerceAtLeast(1).toDouble()
+        u == "m" -> (distanceScaled.toDouble() / scale.coerceAtLeast(1).toDouble()) / 1000.0
+        else -> return null
+    }
+    if (km <= 0.0) return null
+    return km / (durationSeconds.toDouble() / 3600.0)
+}
+
+fun formatSpeedKmh(kmh: Double): String = "%.1f km/h".format(java.util.Locale("es"), kmh)
+
+fun prefersSpeedOverPace(habitName: String): Boolean {
+    val norm = normalizeSearchText(habitName)
+    return norm.contains("cicl") || norm.contains("bici") || norm.contains("patin") || norm.contains("rodillo")
+}
+
 fun formatPace(secondsPerUnit: Int, unit: String): String {
     val safe = secondsPerUnit.coerceAtLeast(1)
     val mins = safe / 60
     val secs = safe % 60
     val u = unit.ifBlank { "km" }
     return "%d:%02d min/%s".format(mins, secs, u)
+}
+
+fun formatCardioPaceOrSpeed(
+    paceSecondsPerUnit: Int,
+    unit: String,
+    habitName: String = "",
+): String {
+    val u = unit.trim().lowercase()
+    if (prefersSpeedOverPace(habitName) && (u == "km" || u.isEmpty()) && paceSecondsPerUnit > 0) {
+        val kmh = 3600.0 / paceSecondsPerUnit.toDouble()
+        return formatSpeedKmh(kmh)
+    }
+    return formatPace(paceSecondsPerUnit, unit)
 }
 
 fun formatSessionDuration(seconds: Int): String {
@@ -162,7 +194,7 @@ data class StrengthSummary(
 )
 
 fun ExerciseLog.volumeKg(): Double =
-    if (!done) 0.0 else sets.toDouble() * reps.toDouble() * (weightTenths.toDouble() / 10.0)
+    if (!done || isTimed) 0.0 else sets.toDouble() * reps.toDouble() * (weightTenths.toDouble() / 10.0)
 
 fun HabitStats.strengthSummary(): StrengthSummary {
     val sessionDays = (workoutLogs.keys + workoutNames.keys).distinct().sorted()
@@ -243,6 +275,7 @@ fun HabitStats.prefilledLogsFor(plan: WorkoutPlan): List<ExerciseLog> {
             reps = prev?.reps ?: ex.reps,
             weightTenths = if (prev != null && prev.weightTenths > 0) prev.weightTenths else ex.weightTenths,
             done = true,
+            isTimed = ex.isTimed,
         )
     }
 }

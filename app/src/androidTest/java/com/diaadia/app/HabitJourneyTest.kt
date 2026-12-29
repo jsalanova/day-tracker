@@ -620,8 +620,9 @@ class HabitJourneyTest {
         awaitText("Reducir alcohol")
         ui.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[0].performTextInput("alcohol")
         awaitText("Reducir alcohol")
+        awaitText("0 alcohol (días limpios)")
         ui.onNodeWithText("Reducir cafeína").assertDoesNotExist()
-        tap("+ Crear ya")
+        ui.onAllNodesWithText("+ Crear ya")[0].performClick()
         awaitText("Reducir alcohol")
         val saved = runBlocking { repo.habits().single() }
         assertEquals(GoalType.MAXIMUM, saved.goalType)

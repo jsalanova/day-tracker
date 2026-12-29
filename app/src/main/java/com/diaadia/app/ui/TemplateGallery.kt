@@ -1,13 +1,17 @@
 package com.diaadia.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -25,10 +29,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.diaadia.app.data.RpgAttribute
 import com.diaadia.app.data.Template
+import com.diaadia.app.data.TrackingMode
+import com.diaadia.app.data.formatScaled
+import com.diaadia.app.data.parseExtraConfig
 import com.diaadia.app.logic.RoutinePack
 import com.diaadia.app.logic.SmartTemplate
 import com.diaadia.app.logic.SmartTemplateCatalog
 import com.diaadia.app.logic.TemplateCategory
+import com.diaadia.app.logic.TemplateMechanicFilter
+import com.diaadia.app.logic.normalizeSearchText
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,25 +55,71 @@ internal fun TemplateGalleryDialog(
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<TemplateCategory?>(null) }
     var selectedAttribute by remember { mutableStateOf<RpgAttribute?>(null) }
+    var selectedMechanic by remember { mutableStateOf(TemplateMechanicFilter.ALL) }
+    var showRpgFilterRow by remember { mutableStateOf(false) }
     var showMineOnly by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val normalizedExisting = remember(existingHabitNames) {
-        existingHabitNames.map { it.trim().lowercase() }.toSet()
-    }
-    fun isAlreadyAdded(tpl: SmartTemplate): Boolean = tpl.name.trim().lowercase() in normalizedExisting
+    var previewPack by remember { mutableStateOf<RoutinePack?>(null) }
+    var previewTemplate by remember { mutableStateOf<SmartTemplate?>(null) }
 
-    val filteredSmart = remember(query, selectedCategory, selectedAttribute, showMineOnly) {
-        if (showMineOnly) emptyList() else SmartTemplateCatalog.filter(query, selectedCategory, selectedAttribute)
+    val normalizedExisting = remember(existingHabitNames) {
+        existingHabitNames.map(::normalizeSearchText).toSet()
     }
-    val filteredUser = remember(userTemplates, query, selectedCategory, selectedAttribute, showMineOnly) {
-        if (!showMineOnly && (selectedCategory != null || selectedAttribute != null)) emptyList()
-        else userTemplates.filter { t ->
-            val q = query.trim().lowercase()
-            q.isEmpty() || t.name.lowercase().contains(q) || t.unit.lowercase().contains(q)
+    fun isAlreadyAdded(tpl: SmartTemplate): Boolean = normalizeSearchText(tpl.name) in normalizedExisting
+
+    val filteredSmart = remember(query, selectedCategory, selectedAttribute, selectedMechanic, showMineOnly) {
+        if (showMineOnly) emptyList()
+        else SmartTemplateCatalog.filter(query, selectedCategory, selectedAttribute, selectedMechanic)
+    }
+    val filteredUser = remember(userTemplates, query, selectedCategory, selectedAttribute, selectedMechanic, showMineOnly) {
+        if (!showMineOnly && (selectedCategory != null || selectedAttribute != null || selectedMechanic != TemplateMechanicFilter.ALL)) {
+            emptyList()
+        } else {
+            val q = normalizeSearchText(query)
+            userTemplates.filter { t ->
+                q.isEmpty() || normalizeSearchText("${t.name} ${t.unit}").contains(q)
+            }
         }
     }
     val rpgAttributes = remember { RpgAttribute.entries.filter { it != RpgAttribute.AUTO } }
+    val isBrowsingAll = query.isBlank() && selectedCategory == null && selectedAttribute == null &&
+        selectedMechanic == TemplateMechanicFilter.ALL && !showMineOnly
+
+    // Interactive Pack Preview Sheet/Dialog (lets user see & uncheck habits before adding!)
+    previewPack?.let { pack ->
+        val packTemplates = remember(pack) { pack.templateIds.mapNotNull { SmartTemplateCatalog.byId(it) } }
+        PackPreviewDialog(
+            pack = pack,
+            templates = packTemplates,
+            isAlreadyAdded = ::isAlreadyAdded,
+            onDismiss = { previewPack = null },
+            onConfirm = { chosen ->
+                previewPack = null
+                if (chosen.isNotEmpty()) onQuickCreateMany?.invoke(chosen)
+            },
+        )
+    }
+
+    // Rich Template Detail Preview Dialog (shows exercises, checklist, cue, project & D&D attribute!)
+    previewTemplate?.let { tpl ->
+        val already = isAlreadyAdded(tpl)
+        TemplateDetailPreviewDialog(
+            template = tpl,
+            alreadyAdded = already,
+            onDismiss = { previewTemplate = null },
+            onCustomize = {
+                previewTemplate = null
+                onCustomize(tpl)
+            },
+            onQuickCreate = if (!already && onQuickCreate != null) {
+                {
+                    previewTemplate = null
+                    onQuickCreate(tpl)
+                }
+            } else null,
+        )
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -126,15 +181,16 @@ internal fun TemplateGalleryDialog(
             Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 LazyColumn(
                     Modifier.widthIn(max = 680.dp).fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    // 1. Accent-insensitive Search Bar
                     item {
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it.take(50) },
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Buscar hábito…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            placeholder = { Text("Buscar hábito o meta…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                             trailingIcon = {
@@ -147,72 +203,7 @@ internal fun TemplateGalleryDialog(
                         )
                     }
 
-                    // Smart D&D recommendation banner for lowest hero attribute!
-                    if (lowestRpgAttribute != null && lowestRpgAttribute != RpgAttribute.AUTO &&
-                        selectedAttribute == null && query.isBlank() && !showMineOnly
-                    ) {
-                        item {
-                            Surface(
-                                onClick = { selectedAttribute = lowestRpgAttribute; selectedCategory = null },
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
-                                border = BorderStroke(1.dp, Color(lowestRpgAttribute.color).copy(alpha = 0.35f)),
-                            ) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Text(lowestRpgAttribute.emoji, style = MaterialTheme.typography.titleLarge)
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            "Recomendado para tu personaje D&D",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                        Text(
-                                            "Sube ${lowestRpgAttribute.label} (${lowestRpgAttribute.shortLabel}) con estos hábitos →",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 1-Tap Routine Packs carousel (only shown when browsing unfiltered!)
-                    if (onQuickCreateMany != null && query.isBlank() && selectedCategory == null && selectedAttribute == null && !showMineOnly) {
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    "⚡ Packs de rutinas en 1 toque",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(SmartTemplateCatalog.PACKS, key = { it.id }) { pack ->
-                                        val packTemplates = remember(pack) { pack.templateIds.mapNotNull { SmartTemplateCatalog.byId(it) } }
-                                        val freshTemplates = remember(packTemplates, normalizedExisting) {
-                                            packTemplates.filter { !isAlreadyAdded(it) }
-                                        }
-                                        RoutinePackCard(
-                                            pack = pack,
-                                            totalCount = packTemplates.size,
-                                            newCount = freshTemplates.size,
-                                            onAddPack = {
-                                                if (freshTemplates.isNotEmpty()) onQuickCreateMany(freshTemplates)
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Category filter row
+                    // 2. Category Filter Row (kept as first horizontal LazyRow for instant access & E2E stability)
                     item {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             item {
@@ -226,7 +217,12 @@ internal fun TemplateGalleryDialog(
                                 item {
                                     FilterChip(
                                         selected = showMineOnly,
-                                        onClick = { showMineOnly = !showMineOnly; selectedCategory = null; selectedAttribute = null },
+                                        onClick = {
+                                            showMineOnly = !showMineOnly
+                                            selectedCategory = null
+                                            selectedAttribute = null
+                                            selectedMechanic = TemplateMechanicFilter.ALL
+                                        },
                                         label = { Text("⭐ Mías (${userTemplates.size})") },
                                     )
                                 }
@@ -245,29 +241,137 @@ internal fun TemplateGalleryDialog(
                         }
                     }
 
-                    // D&D Attribute filter strip
+                    // 3. Compact Mechanic + Collapsible D&D Attribute Filter Row
                     item {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            item {
-                                FilterChip(
-                                    selected = selectedAttribute == null,
-                                    onClick = { selectedAttribute = null },
-                                    label = { Text("🎲 Todos D&D") },
-                                )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                item {
+                                    val rpgActive = selectedAttribute != null
+                                    FilterChip(
+                                        selected = rpgActive || showRpgFilterRow,
+                                        onClick = { showRpgFilterRow = !showRpgFilterRow },
+                                        label = {
+                                            Text(
+                                                if (selectedAttribute != null) "${selectedAttribute!!.emoji} ${selectedAttribute!!.shortLabel}"
+                                                else "🎲 D&D",
+                                            )
+                                        },
+                                    )
+                                }
+                                items(TemplateMechanicFilter.entries.filter { it != TemplateMechanicFilter.ALL }) { mech ->
+                                    FilterChip(
+                                        selected = selectedMechanic == mech,
+                                        onClick = {
+                                            showMineOnly = false
+                                            selectedMechanic = if (selectedMechanic == mech) TemplateMechanicFilter.ALL else mech
+                                        },
+                                        label = { Text("${mech.emoji} ${mech.label}") },
+                                    )
+                                }
                             }
-                            items(rpgAttributes) { attr ->
-                                FilterChip(
-                                    selected = selectedAttribute == attr,
-                                    onClick = {
-                                        showMineOnly = false
-                                        selectedAttribute = if (selectedAttribute == attr) null else attr
-                                    },
-                                    label = { Text("${attr.emoji} ${attr.shortLabel}") },
-                                )
+                            AnimatedVisibility(visible = showRpgFilterRow || selectedAttribute != null) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    item {
+                                        FilterChip(
+                                            selected = selectedAttribute == null,
+                                            onClick = { selectedAttribute = null },
+                                            label = { Text("🎲 Todos") },
+                                        )
+                                    }
+                                    items(rpgAttributes) { attr ->
+                                        FilterChip(
+                                            selected = selectedAttribute == attr,
+                                            onClick = {
+                                                showMineOnly = false
+                                                selectedAttribute = if (selectedAttribute == attr) null else attr
+                                            },
+                                            label = { Text("${attr.emoji} ${attr.label}") },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
 
+                    // 4. Smart D&D Hero Recommendation Banner (compact 1-row card)
+                    if (lowestRpgAttribute != null && lowestRpgAttribute != RpgAttribute.AUTO && isBrowsingAll) {
+                        item {
+                            Surface(
+                                onClick = {
+                                    selectedAttribute = lowestRpgAttribute
+                                    showRpgFilterRow = true
+                                    selectedCategory = null
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                                border = BorderStroke(1.dp, Color(lowestRpgAttribute.color).copy(alpha = 0.35f)),
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(lowestRpgAttribute.emoji, style = MaterialTheme.typography.titleMedium)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "Sugerencia D&D · Sube ${lowestRpgAttribute.label} (${lowestRpgAttribute.shortLabel})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            "Toca para ver hábitos que entrenan tu atributo más bajo →",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 5. Interactive Routine Packs Carousel (tap to preview & customize included habits!)
+                    if (onQuickCreateMany != null && isBrowsingAll) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "⚡ Packs de rutinas",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        "Toca un pack para elegir qué incluir",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(SmartTemplateCatalog.PACKS, key = { it.id }) { pack ->
+                                        val packTemplates = remember(pack) { pack.templateIds.mapNotNull { SmartTemplateCatalog.byId(it) } }
+                                        val freshTemplates = remember(packTemplates, normalizedExisting) {
+                                            packTemplates.filter { !isAlreadyAdded(it) }
+                                        }
+                                        RoutinePackCard(
+                                            pack = pack,
+                                            templates = packTemplates,
+                                            newCount = freshTemplates.size,
+                                            onPreview = { previewPack = pack },
+                                            onAddPack = {
+                                                if (freshTemplates.isNotEmpty()) previewPack = pack
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 6. User-saved Templates (now showing rich extraConfig badges!)
                     if (filteredUser.isNotEmpty() && onSelectUserTemplate != null) {
                         item {
                             Text(
@@ -278,6 +382,7 @@ internal fun TemplateGalleryDialog(
                             )
                         }
                         items(filteredUser, key = { "user:${it.id}" }) { t ->
+                            val extra = remember(t.extraConfig) { t.parseExtraConfig() }
                             Card(
                                 onClick = { onSelectUserTemplate(t) },
                                 Modifier.fillMaxWidth(),
@@ -293,14 +398,55 @@ internal fun TemplateGalleryDialog(
                                         Modifier.size(40.dp).background(Color(t.color).copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
                                         contentAlignment = Alignment.Center,
                                     ) { Text(t.emoji, style = MaterialTheme.typography.titleLarge) }
-                                    Column(Modifier.weight(1f)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(t.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                        Text(t.goalType.description(t.target, t.unit), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        val extraTags = buildList {
+                                            add(t.goalType.description(t.target, t.unit, extra.scale))
+                                            if (extra.mode != TrackingMode.STANDARD) add("${extra.mode.emoji} ${extra.mode.label}")
+                                            if (extra.timerMinutes > 0) add("⏲ ${extra.timerMinutes}m")
+                                            if (extra.subtasks.isNotEmpty()) add("☑️ ${extra.subtasks.size} pasos")
+                                            if (extra.workoutPlans.isNotEmpty()) add("🏋️ ${extra.workoutPlans.size} rutinas")
+                                        }.joinToString(" · ")
+                                        Text(
+                                            extraTags,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                     if (onDeleteUserTemplate != null && t.id != 0L) {
                                         TextButton({ onDeleteUserTemplate(t.id) }) { Text("Borrar") }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // 7. Results Header when actively filtering
+                    if (!isBrowsingAll && (filteredSmart.isNotEmpty() || filteredUser.isNotEmpty())) {
+                        item {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val count = filteredSmart.size + filteredUser.size
+                                Text(
+                                    "$count ${if (count == 1) "resultado" else "resultados"}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        query = ""
+                                        selectedCategory = null
+                                        selectedAttribute = null
+                                        selectedMechanic = TemplateMechanicFilter.ALL
+                                        showMineOnly = false
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                ) { Text("Limpiar filtros") }
                             }
                         }
                     }
@@ -314,12 +460,18 @@ internal fun TemplateGalleryDialog(
                             ) {
                                 Text("🔍", style = MaterialTheme.typography.headlineMedium)
                                 Text("No encontramos plantillas con esos filtros.", style = MaterialTheme.typography.titleSmall)
-                                TextButton({ query = ""; selectedCategory = null; selectedAttribute = null; showMineOnly = false }) {
+                                TextButton({
+                                    query = ""
+                                    selectedCategory = null
+                                    selectedAttribute = null
+                                    selectedMechanic = TemplateMechanicFilter.ALL
+                                    showMineOnly = false
+                                }) {
                                     Text("Limpiar filtros")
                                 }
                             }
                         }
-                    } else if (selectedCategory == null && selectedAttribute == null && query.isBlank() && !showMineOnly) {
+                    } else if (isBrowsingAll) {
                         TemplateCategory.entries.forEach { cat ->
                             val list = filteredSmart.filter { it.category == cat }
                             if (list.isNotEmpty()) {
@@ -341,6 +493,7 @@ internal fun TemplateGalleryDialog(
                                         onToggleSelect = if (onQuickCreateMany != null && !already) {
                                             { selectedIds = if (tpl.id in selectedIds) selectedIds - tpl.id else selectedIds + tpl.id }
                                         } else null,
+                                        onPreview = { previewTemplate = tpl },
                                         onCustomize = { onCustomize(tpl) },
                                         onQuickCreate = if (!already) onQuickCreate?.let { cb -> { cb(tpl) } } else null,
                                     )
@@ -357,6 +510,7 @@ internal fun TemplateGalleryDialog(
                                 onToggleSelect = if (onQuickCreateMany != null && !already) {
                                     { selectedIds = if (tpl.id in selectedIds) selectedIds - tpl.id else selectedIds + tpl.id }
                                 } else null,
+                                onPreview = { previewTemplate = tpl },
                                 onCustomize = { onCustomize(tpl) },
                                 onQuickCreate = if (!already) onQuickCreate?.let { cb -> { cb(tpl) } } else null,
                             )
@@ -371,13 +525,16 @@ internal fun TemplateGalleryDialog(
 @Composable
 private fun RoutinePackCard(
     pack: RoutinePack,
-    totalCount: Int,
+    templates: List<SmartTemplate>,
     newCount: Int,
+    onPreview: () -> Unit,
     onAddPack: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val emojiPreview = remember(templates) { templates.joinToString(" ") { it.emoji } }
     Card(
-        modifier = Modifier.width(214.dp),
+        onClick = onPreview,
+        modifier = Modifier.width(222.dp),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer),
     ) {
@@ -399,6 +556,12 @@ private fun RoutinePackCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            Text(
+                "$emojiPreview  ·  ${templates.size} hábitos",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.primary,
+                maxLines = 1,
+            )
             FilledTonalButton(
                 onClick = onAddPack,
                 enabled = newCount > 0,
@@ -408,8 +571,8 @@ private fun RoutinePackCard(
                 Text(
                     when {
                         newCount == 0 -> "✓ Ya tienes el pack"
-                        newCount < totalCount -> "+ Añadir $newCount nuevos"
-                        else -> "+ Añadir pack ($totalCount)"
+                        newCount < templates.size -> "Ver y añadir ($newCount nuevos)"
+                        else -> "Ver pack (${templates.size})"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
@@ -420,6 +583,199 @@ private fun RoutinePackCard(
     }
 }
 
+@Composable
+private fun PackPreviewDialog(
+    pack: RoutinePack,
+    templates: List<SmartTemplate>,
+    isAlreadyAdded: (SmartTemplate) -> Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (List<SmartTemplate>) -> Unit,
+) {
+    var checkedIds by remember(pack) {
+        mutableStateOf(templates.filter { !isAlreadyAdded(it) }.map { it.id }.toSet())
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(pack.emoji, style = MaterialTheme.typography.headlineSmall)
+                Column {
+                    Text(pack.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(pack.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Desmarca los hábitos que no necesites:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                templates.forEach { tpl ->
+                    val already = isAlreadyAdded(tpl)
+                    val checked = tpl.id in checkedIds
+                    Surface(
+                        onClick = {
+                            if (!already) {
+                                checkedIds = if (checked) checkedIds - tpl.id else checkedIds + tpl.id
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        else MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Checkbox(
+                                checked = checked || already,
+                                enabled = !already,
+                                onCheckedChange = {
+                                    checkedIds = if (it) checkedIds + tpl.id else checkedIds - tpl.id
+                                },
+                            )
+                            Text(tpl.emoji, style = MaterialTheme.typography.titleMedium)
+                            Column(Modifier.weight(1f)) {
+                                Text(tpl.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (already) "Ya lo tienes en tu lista"
+                                    else tpl.badges().take(2).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            val chosen = templates.filter { it.id in checkedIds }
+            Button(
+                onClick = { onConfirm(chosen) },
+                enabled = chosen.isNotEmpty(),
+            ) {
+                Text("Añadir ${chosen.size} ${if (chosen.size == 1) "hábito" else "hábitos"}")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TemplateDetailPreviewDialog(
+    template: SmartTemplate,
+    alreadyAdded: Boolean,
+    onDismiss: () -> Unit,
+    onCustomize: () -> Unit,
+    onQuickCreate: (() -> Unit)?,
+) {
+    val attr = remember(template) { template.resolvedAttribute() }
+    val colors = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .background(Color(template.color).copy(alpha = 0.18f), RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center,
+                ) { Text(template.emoji, style = MaterialTheme.typography.headlineSmall) }
+                Column(Modifier.weight(1f)) {
+                    Text(template.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "${template.category.emoji} ${template.category.label} · ${attr.emoji} ${attr.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.primary,
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Cerrar detalle", modifier = Modifier.size(18.dp))
+                }
+            }
+        },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(template.summary, style = MaterialTheme.typography.bodyMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    template.badges().forEach { badge ->
+                        Surface(shape = RoundedCornerShape(8.dp), color = colors.surfaceContainerHigh) {
+                            Text(badge, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                if (template.cue.isNotBlank()) {
+                    Text(
+                        "🔔 Ancla sugerida: ${template.cue}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                if (template.projectTarget > 0) {
+                    Text(
+                        "🎯 Proyecto inicial: ${template.projectName.ifBlank { "Meta acumulada" }} (${formatScaled(template.projectTarget, template.scale)} ${template.unit})".trim(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                if (template.subtasks.isNotEmpty()) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceContainer) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("☑️ Pasos incluidos:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            template.subtasks.forEach { step ->
+                                Text("• $step", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+                if (template.workoutPlans.isNotEmpty()) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceContainer) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("🏋️ Rutinas preconfiguradas:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            template.workoutPlans.forEach { plan ->
+                                Text(plan.name, style = MaterialTheme.typography.labelMedium, color = colors.primary, fontWeight = FontWeight.SemiBold)
+                                plan.exercises.forEach { ex ->
+                                    val w = if (ex.weightTenths > 0) " · ${formatScaled(ex.weightTenths, 10)} kg" else ""
+                                    val repStr = if (ex.isTimed) "${ex.reps}s" else "${ex.reps}"
+                                    Text("  • ${ex.name} (${ex.sets}×$repStr$w)", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!alreadyAdded && onQuickCreate != null) {
+                Button(onClick = onQuickCreate) { Text("+ Crear ya") }
+            } else {
+                Button(onClick = onCustomize) { Text("Personalizar") }
+            }
+        },
+        dismissButton = {
+            if (!alreadyAdded && onQuickCreate != null) {
+                TextButton(onClick = onCustomize) { Text("Personalizar") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Cerrar") }
+            }
+        },
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SmartTemplateCard(
@@ -427,6 +783,7 @@ private fun SmartTemplateCard(
     alreadyAdded: Boolean = false,
     multiSelected: Boolean = false,
     onToggleSelect: (() -> Unit)? = null,
+    onPreview: () -> Unit,
     onCustomize: () -> Unit,
     onQuickCreate: (() -> Unit)?,
 ) {
@@ -434,7 +791,7 @@ private fun SmartTemplateCard(
     val colors = MaterialTheme.colorScheme
     val attr = remember(template) { template.resolvedAttribute() }
     Card(
-        onClick = onCustomize,
+        onClick = onPreview,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(

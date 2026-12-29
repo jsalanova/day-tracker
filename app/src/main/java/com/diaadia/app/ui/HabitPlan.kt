@@ -2,6 +2,7 @@ package com.diaadia.app.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -10,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.diaadia.app.data.DatedLimit
@@ -60,21 +62,55 @@ internal fun ProgressionEditor(today: Long, type: GoalType, current: Int, active
     var editing by remember { mutableStateOf(false) }
     val running = active?.takeIf { it.step > 0 && current != it.finalValue }
     val reducing = type == GoalType.MAXIMUM
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Objetivo progresivo", style = MaterialTheme.typography.titleMedium)
-            if (running != null) {
-                val next = today + 7 - (today - running.day) % 7
-                Text("${if (reducing) "−" else "+"}${running.step} cada 7 días hasta ${quantity(running.finalValue, unit)}.")
-                if (upcoming == null || upcoming.day > next) Text("${date(next)}: ${quantity(running.on(next), unit)}")
-            } else Text("Ajusta la meta un poco cada semana.", style = MaterialTheme.typography.bodyMedium)
-            if (upcoming != null) Text("El cambio manual del ${date(upcoming.day)} sustituirá el plan.",
-                style = MaterialTheme.typography.bodySmall)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ editing = true }, enabled = if (reducing) current > 0 else current < Int.MAX_VALUE) {
-                    Text(if (running == null) "Crear plan" else "Cambiar plan")
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        if (running == null && upcoming == null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("📈 Objetivo progresivo", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Ajusta la meta un poco cada semana.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                if (running != null) TextButton({ update(DatedLimit(today, current)) }) { Text("Detener") }
+                FilledTonalButton(
+                    onClick = { editing = true },
+                    enabled = if (reducing) current > 0 else current < Int.MAX_VALUE,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text("Crear plan", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        } else {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("📈 Objetivo progresivo", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                if (running != null) {
+                    val next = today + 7 - (today - running.day) % 7
+                    Text("${if (reducing) "−" else "+"}${running.step} cada 7 días hasta ${quantity(running.finalValue, unit)}.", style = MaterialTheme.typography.bodyMedium)
+                    if (upcoming == null || upcoming.day > next) Text("${date(next)}: ${quantity(running.on(next), unit)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                if (upcoming != null) Text(
+                    "El cambio manual del ${date(upcoming.day)} sustituirá el plan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = { editing = true },
+                        enabled = if (reducing) current > 0 else current < Int.MAX_VALUE,
+                    ) {
+                        Text(if (running == null) "Crear plan" else "Cambiar plan")
+                    }
+                    if (running != null) TextButton({ update(DatedLimit(today, current)) }) { Text("Detener") }
+                }
             }
         }
     }

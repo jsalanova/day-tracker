@@ -50,6 +50,7 @@ data class ExercisePlan(
     val sets: Int = 3,
     val reps: Int = 10,
     val weightTenths: Int = 0, // 625 = 62.5 kg, 0 = bodyweight
+    val isTimed: Boolean = false, // true = reps holds seconds (e.g. Plancha 3×45s)
 )
 
 data class WorkoutPlan(
@@ -63,6 +64,7 @@ data class ExerciseLog(
     val reps: Int,
     val weightTenths: Int,
     val done: Boolean = true,
+    val isTimed: Boolean = false,
 )
 
 private fun cleanPlanText(raw: String): String =
@@ -181,7 +183,8 @@ class LimitConverter {
         val exStr = plan.exercises.mapNotNull { ex ->
             val eName = cleanPlanText(ex.name)
             if (eName.isEmpty()) return@mapNotNull null
-            "$eName\t${ex.sets.coerceIn(1, 99)}\t${ex.reps.coerceIn(1, 999)}\t${ex.weightTenths.coerceIn(0, 99999)}"
+            val base = "$eName\t${ex.sets.coerceIn(1, 99)}\t${ex.reps.coerceIn(1, 999)}\t${ex.weightTenths.coerceIn(0, 99999)}"
+            if (ex.isTimed) "$base\t1" else base
         }.joinToString(";")
         "$pName|$exStr"
     }.joinToString("\n")
@@ -202,7 +205,8 @@ class LimitConverter {
                 val sets = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(1, 99) ?: 3
                 val reps = parts.getOrNull(2)?.toIntOrNull()?.coerceIn(1, 999) ?: 10
                 val weight = parts.getOrNull(3)?.toIntOrNull()?.coerceIn(0, 99999) ?: 0
-                ExercisePlan(eName, sets, reps, weight)
+                val isTimed = (parts.getOrNull(4)?.toIntOrNull() ?: 0) != 0
+                ExercisePlan(eName, sets, reps, weight, isTimed)
             }
             WorkoutPlan(pName, exercises)
         }
@@ -212,7 +216,8 @@ class LimitConverter {
     fun encodeExerciseLogs(logs: List<ExerciseLog>): String = logs.mapNotNull { log ->
         val eName = cleanPlanText(log.name)
         if (eName.isEmpty()) return@mapNotNull null
-        "$eName\t${log.sets.coerceIn(1, 99)}\t${log.reps.coerceIn(1, 999)}\t${log.weightTenths.coerceIn(0, 99999)}\t${if (log.done) 1 else 0}"
+        val base = "$eName\t${log.sets.coerceIn(1, 99)}\t${log.reps.coerceIn(1, 999)}\t${log.weightTenths.coerceIn(0, 99999)}\t${if (log.done) 1 else 0}"
+        if (log.isTimed) "$base\t1" else base
     }.joinToString("\n")
 
     @TypeConverter
@@ -227,7 +232,8 @@ class LimitConverter {
             val reps = parts.getOrNull(2)?.toIntOrNull()?.coerceIn(1, 999) ?: 10
             val weight = parts.getOrNull(3)?.toIntOrNull()?.coerceIn(0, 99999) ?: 0
             val done = (parts.getOrNull(4)?.toIntOrNull() ?: 1) != 0
-            ExerciseLog(eName, sets, reps, weight, done)
+            val isTimed = (parts.getOrNull(5)?.toIntOrNull() ?: 0) != 0
+            ExerciseLog(eName, sets, reps, weight, done, isTimed)
         }
     }
 }
@@ -360,7 +366,66 @@ data class Template(
     @ColumnInfo(name = "dailyGoal") val target: Int,
     @ColumnInfo(defaultValue = "'MINIMUM'") val goalType: GoalType = GoalType.MINIMUM,
     @ColumnInfo(defaultValue = "''") val unit: String = "",
+    @ColumnInfo(defaultValue = "''") val extraConfig: String = "",
 )
+
+data class TemplateExtraConfig(
+    val mode: TrackingMode = TrackingMode.STANDARD,
+    val scale: Int = 1,
+    val step: Int = 1,
+    val timeOfDay: TimeOfDay = TimeOfDay.ANY,
+    val cue: String = "",
+    val everyNDays: Int = 0,
+    val timerMinutes: Int = 0,
+    val trackTimes: Boolean = false,
+    val subtasks: List<String> = emptyList(),
+    val projectName: String = "",
+    val projectTarget: Int = 0,
+    val workoutPlans: List<WorkoutPlan> = emptyList(),
+    val rpgAttribute: RpgAttribute = RpgAttribute.AUTO,
+) {
+    fun toJson(): String {
+        val conv = LimitConverter()
+        return org.json.JSONObject().apply {
+            put("mode", mode.name)
+            put("scale", scale)
+            put("step", step)
+            put("timeOfDay", timeOfDay.name)
+            if (cue.isNotBlank()) put("cue", cue)
+            if (everyNDays >= 2) put("everyNDays", everyNDays)
+            if (timerMinutes > 0) put("timerMinutes", timerMinutes)
+            if (trackTimes) put("trackTimes", true)
+            if (subtasks.isNotEmpty()) put("subtasks", conv.encodeTags(subtasks))
+            if (projectName.isNotBlank()) put("projectName", projectName)
+            if (projectTarget > 0) put("projectTarget", projectTarget)
+            if (workoutPlans.isNotEmpty()) put("workoutPlans", conv.encodeWorkoutPlans(workoutPlans))
+            if (rpgAttribute != RpgAttribute.AUTO) put("rpgAttribute", rpgAttribute.name)
+        }.toString()
+    }
+}
+
+fun Template.parseExtraConfig(): TemplateExtraConfig {
+    if (extraConfig.isBlank()) return TemplateExtraConfig()
+    return runCatching {
+        val o = org.json.JSONObject(extraConfig)
+        val conv = LimitConverter()
+        TemplateExtraConfig(
+            mode = runCatching { TrackingMode.valueOf(o.optString("mode", "STANDARD")) }.getOrDefault(TrackingMode.STANDARD),
+            scale = o.optInt("scale", 1).let { if (it == 10 || it == 100) it else 1 },
+            step = o.optInt("step", 1).coerceAtLeast(1),
+            timeOfDay = runCatching { TimeOfDay.valueOf(o.optString("timeOfDay", "ANY")) }.getOrDefault(TimeOfDay.ANY),
+            cue = o.optString("cue", ""),
+            everyNDays = o.optInt("everyNDays", 0).coerceIn(0, 30),
+            timerMinutes = o.optInt("timerMinutes", 0).coerceIn(0, 600),
+            trackTimes = o.optBoolean("trackTimes", false),
+            subtasks = o.optString("subtasks", "").takeIf { it.isNotBlank() }?.let(conv::decodeTags).orEmpty(),
+            projectName = o.optString("projectName", ""),
+            projectTarget = o.optInt("projectTarget", 0).coerceAtLeast(0),
+            workoutPlans = o.optString("workoutPlans", "").takeIf { it.isNotBlank() }?.let(conv::decodeWorkoutPlans).orEmpty(),
+            rpgAttribute = runCatching { RpgAttribute.valueOf(o.optString("rpgAttribute", "AUTO")) }.getOrDefault(RpgAttribute.AUTO),
+        )
+    }.getOrDefault(TemplateExtraConfig())
+}
 
 @Dao
 interface HabitDao {
@@ -466,7 +531,7 @@ interface HabitDao {
 
 @TypeConverters(LimitConverter::class)
 @Database(entities = [Habit::class, Entry::class, Template::class, JournalEntry::class, Vacation::class,
-    PauseSession::class, TimeCapsule::class], version = 15, exportSchema = false)
+    PauseSession::class, TimeCapsule::class], version = 16, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): HabitDao
 }

@@ -4,8 +4,12 @@ import android.app.DatePickerDialog
 import android.content.Context
 import android.content.res.Configuration
 import android.view.ContextThemeWrapper
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -13,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.diaadia.app.data.DatedLimit
 import com.diaadia.app.data.GoalType
@@ -48,19 +53,53 @@ fun GoalAmount(
     var editing by remember { mutableStateOf(false) }
     val safeStep = step.coerceAtLeast(1)
     val minScaled = type.minimum * scale
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton({ editing = true }, Modifier.weight(1f)) {
-            Text(type.description(value, unit, scale), fontWeight = FontWeight.Bold)
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surface(
+            onClick = { editing = true },
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    type.description(value, unit, scale),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    Icons.Default.Edit,
+                    contentDescription = "Escribir cantidad",
+                    modifier = Modifier.size(15.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
-        OutlinedButton(
-            { update((value - safeStep).coerceAtLeast(minScaled)) },
+        FilledTonalButton(
+            onClick = { update((value - safeStep).coerceAtLeast(minScaled)) },
             enabled = value > minScaled,
-        ) { Text("−") }
-        Spacer(Modifier.width(8.dp))
-        OutlinedButton(
-            { update((value.toLong() + safeStep).coerceAtMost(type.maximum.toLong()).toInt()) },
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.size(42.dp),
+            shape = RoundedCornerShape(12.dp),
+        ) { Text("−", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+        FilledTonalButton(
+            onClick = { update((value.toLong() + safeStep).coerceAtMost(type.maximum.toLong()).toInt()) },
             enabled = value < type.maximum,
-        ) { Text("+") }
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.size(42.dp),
+            shape = RoundedCornerShape(12.dp),
+        ) { Text("+", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
     }
     if (editing) AmountDialog(type, value, unit, scale, { editing = false }) {
         update(it)

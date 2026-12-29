@@ -156,10 +156,11 @@ private const val HABITS_PRO_FORMAT = -11
 private const val TIMING_FORMAT = -12
 private const val DOMAIN_PRO_FORMAT = -13
 private const val RPG_FORMAT = -14
+private const val TEMPLATE_PRO_FORMAT = -15
 private fun tables(format: Int) = buildList {
     add(Table("Habit", "id,name,emoji,color,dailyGoal,goalType,createdAt,archived,unit,limits,reason" +
         when (format) {
-            RPG_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans,rpgAttribute"
+            TEMPLATE_PRO_FORMAT, RPG_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans,rpgAttribute"
             DOMAIN_PRO_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans"
             TIMING_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes"
             HABITS_PRO_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes"
@@ -170,17 +171,17 @@ private fun tables(format: Int) = buildList {
             else -> ""
         }))
     add(Table("Entry", "habitId,day,count" + when (format) {
-        RPG_FORMAT, DOMAIN_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes,durationSeconds,workoutName,workoutLogs"
+        TEMPLATE_PRO_FORMAT, RPG_FORMAT, DOMAIN_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes,durationSeconds,workoutName,workoutLogs"
         TIMING_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes"
         HABITS_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks"
         GARDEN_WORLD_FORMAT, GARDEN_EXT_FORMAT, ORDER_FORMAT, SETTINGS_FORMAT, CAPSULE_FORMAT, REMINDERS_FORMAT, CONTEXT_FORMAT -> ",tags"
         else -> ""
     }))
-    add(Table("Template", "id,name,emoji,color,dailyGoal,goalType,unit"))
+    add(Table("Template", "id,name,emoji,color,dailyGoal,goalType,unit" + if (format == TEMPLATE_PRO_FORMAT) ",extraConfig" else ""))
     add(Table("JournalEntry", "day,mood,note"))
     add(Table("Vacation", "start,end"))
     add(Table("PauseSession", "id,day,beforeMood,afterMood"))
-    if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT || format == CAPSULE_FORMAT) {
+    if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT || format == CAPSULE_FORMAT) {
         add(Table("TimeCapsule", "id,title,message,createdAt,triggerType,targetValue,openedAt"))
     }
 }
@@ -205,12 +206,12 @@ private fun DataInputStream.field(): String? {
 internal suspend fun AppDatabase.backup(appearance: BackupAppearance): ByteArray {
     val bytes = ByteArrayOutputStream()
     val output = DataOutputStream(bytes)
-    output.writeInt(RPG_FORMAT)
+    output.writeInt(TEMPLATE_PRO_FORMAT)
     output.field(appearance.palette)
     output.writeBoolean(appearance.hearts)
     withTransaction {
         val sql = openHelper.writableDatabase
-        for (table in tables(RPG_FORMAT)) {
+        for (table in tables(TEMPLATE_PRO_FORMAT)) {
             sql.query(table.select).use { cursor ->
                 output.writeInt(cursor.count)
                 while (cursor.moveToNext()) {
@@ -245,7 +246,7 @@ internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalett
     input.mark(4)
     val format = input.readInt()
     if (format >= 0) input.reset() else require(
-        format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT || format == CAPSULE_FORMAT || format == REMINDERS_FORMAT || format == CONTEXT_FORMAT || format == PLANS_FORMAT || format == GROUPS_FORMAT
+        format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT || format == CAPSULE_FORMAT || format == REMINDERS_FORMAT || format == CONTEXT_FORMAT || format == PLANS_FORMAT || format == GROUPS_FORMAT
     )
     val tables = tables(format)
     val palette = requireNotNull(input.field())
@@ -256,7 +257,7 @@ internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalett
     var reminder: Reminder.Config? = null
     withTransaction {
         val sql = openHelper.writableDatabase
-        for (table in tables(RPG_FORMAT).asReversed()) sql.execSQL("DELETE FROM `${table.name}`")
+        for (table in tables(TEMPLATE_PRO_FORMAT).asReversed()) sql.execSQL("DELETE FROM `${table.name}`")
         for (table in tables) {
             val count = input.readInt()
             require(count in 0..input.available() / (4 * table.fields.size))
@@ -273,15 +274,15 @@ internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalett
                 }
             }
         }
-        if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT) {
+        if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT) {
             val species = PlantSpecies.valueOf(requireNotNull(input.field()))
             val pot = PotStyle.valueOf(requireNotNull(input.field()))
             val decor = GardenDecor.valueOf(requireNotNull(input.field()))
             val backdrop = GardenBackdrop.valueOf(requireNotNull(input.field()))
-            val season = if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT) GardenSeason.valueOf(requireNotNull(input.field())) else GardenSeason.SPRING
-            val companion = if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT) GardenCompanion.valueOf(requireNotNull(input.field())) else GardenCompanion.NONE
-            val structure = if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT) GardenStructure.valueOf(requireNotNull(input.field())) else GardenStructure.NONE
-            val syncMoodWeather = if (format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT) {
+            val season = if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT) GardenSeason.valueOf(requireNotNull(input.field())) else GardenSeason.SPRING
+            val companion = if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT) GardenCompanion.valueOf(requireNotNull(input.field())) else GardenCompanion.NONE
+            val structure = if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT) GardenStructure.valueOf(requireNotNull(input.field())) else GardenStructure.NONE
+            val syncMoodWeather = if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT) {
                 val flag = input.readUnsignedByte()
                 require(flag in 0..1)
                 flag == 1
