@@ -1541,15 +1541,37 @@ private fun SettingsScreen(vm: HabitViewModel, navigate: (Screen) -> Unit) {
                 )
             }
 
-            // 1. Apariencia y temas
-            SettingsSectionTitle("🎨 Apariencia")
+            // 1. Apariencia y widgets
+            SettingsSectionTitle("🎨 Apariencia y widgets")
             AppearanceSettings()
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("🧩 Diseñador de widgets", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Crea un widget moldeable todo en uno con bloques combinables y colores.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    FilledTonalButton({ navigate(Screen.WidgetStudio) }) { Text("Abrir") }
+                }
+            }
 
             // 2. Recordatorios y avisos
             SettingsSectionTitle("🔔 Recordatorios y rutina")
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1640,6 +1662,7 @@ private fun SettingsScreen(vm: HabitViewModel, navigate: (Screen) -> Unit) {
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(16.dp),
@@ -1666,11 +1689,12 @@ private fun SettingsScreen(vm: HabitViewModel, navigate: (Screen) -> Unit) {
             SettingsSectionTitle("💾 Copia de seguridad y exportación")
             BackupSettings(vm)
 
-            // 5. Ayuda y widgets
-            SettingsSectionTitle("💡 Ayuda y widgets")
+            // 5. Ayuda y actualizaciones
+            SettingsSectionTitle("💡 Ayuda y app")
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -1695,22 +1719,6 @@ private fun SettingsScreen(vm: HabitViewModel, navigate: (Screen) -> Unit) {
                         ).forEach { tip ->
                             Text(tip, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                    }
-                    HorizontalDivider()
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("🧩 Diseñador de widgets", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text(
-                                "Crea un widget moldeable todo en uno con bloques combinables, elige colores y fíjalo a tu escritorio.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        FilledTonalButton({ navigate(Screen.WidgetStudio) }) { Text("Abrir") }
                     }
                 }
             }

@@ -177,7 +177,13 @@ fun JournalScreen(vm: HabitViewModel, today: Long, host: SnackbarHostState, navi
                     }
                 }
                 items(history, key = { it.day }) { entry ->
-                    Card(onClick = { open(entry.day) }, modifier = Modifier.fillMaxWidth()) {
+                    Card(
+                        onClick = { open(entry.day) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                    ) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(dateLabel(entry.day), style = MaterialTheme.typography.titleMedium)
                             entry.mood?.let { mood ->

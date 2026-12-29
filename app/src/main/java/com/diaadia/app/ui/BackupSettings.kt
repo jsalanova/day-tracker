@@ -227,6 +227,7 @@ private fun DailyBackupSettings(backup: BackupViewModel, folder: Uri?, choose: (
         Modifier.fillMaxWidth(),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (selected == null) "Copia diaria" else "Copia diaria activada", style = MaterialTheme.typography.titleMedium)
@@ -259,6 +260,7 @@ private fun BackupCard(backup: BackupViewModel, choose: (Boolean) -> Unit, choos
     Card(
         shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Guarda tus datos y la apariencia en un archivo cifrado. El bloqueo local no se copia ni se modifica.",

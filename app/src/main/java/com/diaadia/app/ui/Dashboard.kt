@@ -7,9 +7,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +40,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,39 +69,42 @@ import kotlin.math.roundToInt
 @Composable
 fun MainNavigation(screen: Screen, navigate: (Screen) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    NavigationBar(containerColor = colors.surfaceContainer, tonalElevation = 0.dp) {
-        listOf(Screen.Home to "Inicio", Screen.Journal to "Diario", Screen.Stats to "Estadísticas",
-            Screen.Garden to "Jardín", Screen.Settings to "Ajustes").forEach { (tab, name) ->
-            NavigationBarItem(
-                selected = screen == tab,
-                onClick = { navigate(tab) },
-                label = {
-                    Text(
-                        name,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                icon = {
-                    when (tab) {
-                        Screen.Home -> Icon(Icons.Default.Home, null)
-                        Screen.Journal -> Icon(Icons.Default.Favorite, null)
-                        Screen.Garden -> GardenIcon()
-                        Screen.Settings -> Icon(Icons.Default.Settings, null)
-                        else -> {
-                            val tint = LocalContentColor.current
-                            Canvas(Modifier.size(24.dp)) {
-                                listOf(10, 18, 14).forEachIndexed { index, height ->
-                                    drawRoundRect(tint, Offset((4 + index * 6).dp.toPx(), (21 - height).dp.toPx()),
-                                        Size(4.dp.toPx(), height.dp.toPx()), CornerRadius(2.dp.toPx()))
+    Column {
+        HorizontalDivider(thickness = 1.dp, color = colors.outlineVariant.copy(alpha = 0.50f))
+        NavigationBar(containerColor = colors.surfaceContainer, tonalElevation = 0.dp) {
+            listOf(Screen.Home to "Inicio", Screen.Journal to "Diario", Screen.Stats to "Estadísticas",
+                Screen.Garden to "Jardín", Screen.Settings to "Ajustes").forEach { (tab, name) ->
+                NavigationBarItem(
+                    selected = screen == tab,
+                    onClick = { navigate(tab) },
+                    label = {
+                        Text(
+                            name,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    icon = {
+                        when (tab) {
+                            Screen.Home -> Icon(Icons.Default.Home, null)
+                            Screen.Journal -> Icon(Icons.Default.Favorite, null)
+                            Screen.Garden -> GardenIcon()
+                            Screen.Settings -> Icon(Icons.Default.Settings, null)
+                            else -> {
+                                val tint = LocalContentColor.current
+                                Canvas(Modifier.size(24.dp)) {
+                                    listOf(10, 18, 14).forEachIndexed { index, height ->
+                                        drawRoundRect(tint, Offset((4 + index * 6).dp.toPx(), (21 - height).dp.toPx()),
+                                            Size(4.dp.toPx(), height.dp.toPx()), CornerRadius(2.dp.toPx()))
+                                    }
                                 }
                             }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         }
     }
 }
@@ -209,7 +215,13 @@ fun DailySummary(
     val ratio = if (stats.isEmpty()) 0f else done.toFloat() / stats.size
     val progress by animateFloatAsState(ratio, tween(450), label = "Progreso diario")
     val palette = LocalAppearance.current.palette
-    val onPrimary = palette.onPrimary
+    val colors = MaterialTheme.colorScheme
+    val isDark = palette.isDark(isSystemInDarkTheme())
+    // In dark themes, use a calm elevated tinted hero card (never a glaring pastel block!); in light themes, rich primary hero!
+    val heroBg = if (isDark) lerp(colors.surfaceContainerHigh, colors.primary, 0.16f) else palette.primary
+    val onPrimary = if (isDark) colors.onSurface else palette.onPrimary
+    val ringColor = if (isDark) colors.primary else onPrimary
+    val heroBorder = if (isDark) BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)) else null
     val greeting = when (LocalTime.now().hour) {
         in 6..11 -> "Buenos días"
         in 12..19 -> "Buenas tardes"
@@ -224,7 +236,7 @@ fun DailySummary(
         ).value
     } else 0f
 
-    Surface(shape = RoundedCornerShape(22.dp), color = palette.primary, contentColor = onPrimary) {
+    Surface(shape = RoundedCornerShape(22.dp), color = heroBg, contentColor = onPrimary, border = heroBorder) {
         Box {
             Canvas(Modifier.matchParentSize()) {
                 val base = Offset(size.width, size.height)
@@ -266,8 +278,8 @@ fun DailySummary(
                     CircularProgressIndicator(
                         progress = { progress },
                         modifier = Modifier.size(52.dp),
-                        color = onPrimary,
-                        trackColor = onPrimary.copy(alpha = 0.22f),
+                        color = ringColor,
+                        trackColor = onPrimary.copy(alpha = 0.18f),
                         strokeWidth = 5.5.dp,
                         strokeCap = StrokeCap.Round,
                     )
@@ -570,6 +582,7 @@ fun ExecutiveStatsCard(
                         Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
                         color = palette.surface,
+                        border = BorderStroke(1.dp, palette.outlineVariant.copy(alpha = 0.55f)),
                     ) {
                         Column(
                             Modifier.padding(horizontal = 8.dp, vertical = 8.dp),

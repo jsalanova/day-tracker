@@ -282,7 +282,8 @@ fun GoalCard(
                 .offset { IntOffset(animatedOffsetX.roundToInt(), 0) },
             shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = background),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, palette.outlineVariant.copy(alpha = 0.45f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         ) {
             Column(
                 Modifier.padding(horizontal = 13.dp, vertical = if (compact) 8.dp else 9.dp),

@@ -392,10 +392,11 @@ private fun AttributeRadarCard(sheet: CharacterSheet) {
                         drawLine(outline.copy(alpha = 0.45f), Offset(cx, cy), vertex(i, maxR), strokeWidth = 1.dp.toPx())
                     }
 
-                    // Character polygon
+                    // Character polygon (generous minimum radius so starter Level 10 looks balanced & legible!)
                     val span = (maxScore - 9).coerceAtLeast(5).toFloat()
                     val polyPoints = attrs.mapIndexed { i, a ->
-                        val frac = ((a.score - 9) / span).coerceIn(0.18f, 1f)
+                        val norm = ((a.score - 10) / span).coerceIn(0f, 1f)
+                        val frac = 0.34f + norm * 0.66f
                         vertex(i, maxR * frac)
                     }
                     val fillPath = Path().apply {

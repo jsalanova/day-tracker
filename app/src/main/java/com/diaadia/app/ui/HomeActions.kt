@@ -4,7 +4,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,8 +54,8 @@ internal fun HomeActions(
         ) {
             Text(
                 label,
-                Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                fontSize = 11.sp,
+                Modifier.padding(horizontal = 6.dp, vertical = 5.5.dp),
+                fontSize = 10.5.sp,
                 lineHeight = 13.sp,
                 fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
@@ -62,10 +64,13 @@ internal fun HomeActions(
         }
     }
 
-    FlowRow(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+    // Clean single-row horizontal strip (all 4 pills fit cleanly on standard phones with zero clipping!)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         if (readyCapsules > 0) {
             ActionPill(capsulesLabel, highlighted = true, onClick = onCapsules)
@@ -114,6 +119,7 @@ internal fun VacationSettings(vm: HabitViewModel, today: Long) {
         Modifier.fillMaxWidth(),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Modo vacaciones", style = MaterialTheme.typography.titleMedium)

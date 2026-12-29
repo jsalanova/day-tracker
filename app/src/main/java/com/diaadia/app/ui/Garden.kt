@@ -603,9 +603,11 @@ fun Garden(
 
             // 4. Unified Companion Bond + Daily Sanctuary Event Card (with tap-to-rename!)
             item {
+                val companionBadgeEmoji = if (GardenCompanion.KITSUNE in activeCompanions) "🦊" else "🌿"
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                 ) {
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
@@ -616,7 +618,14 @@ fun Garden(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(tamagotchi.emoji, style = MaterialTheme.typography.headlineSmall)
+                            Box(
+                                Modifier
+                                    .size(40.dp)
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f), RoundedCornerShape(13.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(companionBadgeEmoji, style = MaterialTheme.typography.titleLarge)
+                            }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,

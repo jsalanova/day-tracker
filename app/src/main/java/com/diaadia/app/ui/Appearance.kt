@@ -4,11 +4,13 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -117,10 +119,15 @@ enum class Palette(
             primaryContainer = container, onPrimaryContainer = text,
             secondaryContainer = container, onSecondaryContainer = text,
             background = surface, onBackground = text, surface = surface, onSurface = text,
-            surfaceContainer = if (dark) lerp(surface, ink, .52f) else Color.White,
-            surfaceContainerLow = surface, surfaceContainerHigh = lerp(surface, container, .4f),
-            surfaceVariant = lerp(surface, container, .7f), onSurfaceVariant = lerp(text, surface, .28f),
-            outline = lerp(text, surface, .45f), outlineVariant = lerp(surface, text, .14f),
+            surfaceContainerLowest = if (dark) lerp(surface, Color.Black, .20f) else paper,
+            surfaceContainerLow = if (dark) lerp(surface, text, .05f) else lerp(Color.White, paper, .25f),
+            surfaceContainer = if (dark) lerp(surface, ink, .48f) else Color.White,
+            surfaceContainerHigh = if (dark) lerp(surface, text, .13f) else Color.White,
+            surfaceContainerHighest = if (dark) lerp(surface, text, .19f) else soft,
+            surfaceVariant = lerp(surface, container, .60f),
+            onSurfaceVariant = lerp(text, surface, .32f),
+            outline = lerp(text, surface, .45f),
+            outlineVariant = lerp(surface, text, if (dark) .20f else .14f),
             surfaceTint = action, inverseSurface = text, inverseOnSurface = surface,
             inversePrimary = if (dark) primary else soft,
         )
@@ -128,28 +135,36 @@ enum class Palette(
 
     private fun fixedColors(): ColorScheme {
         val dark = mode == ThemeMode.DARK
-        val card = lerp(paper, soft, .65f)
-        val highlight = lerp(paper, secondary, .16f)
+        val card = if (dark) lerp(paper, soft, .74f) else lerp(Color.White, paper, .24f)
+        val modal = if (dark) lerp(soft, ink, .10f) else Color.White
+        val highest = if (dark) lerp(soft, ink, .16f) else soft
+        val highlight = lerp(paper, secondary, if (dark) .18f else .14f)
         return (if (dark) darkColorScheme() else lightColorScheme()).copy(
             primary = primary, onPrimary = onPrimary, secondary = secondary, onSecondary = onPrimary,
             tertiary = tertiary, onTertiary = onPrimary,
-            primaryContainer = lerp(paper, primary, .16f), onPrimaryContainer = ink,
+            primaryContainer = lerp(paper, primary, if (dark) .20f else .14f), onPrimaryContainer = ink,
             secondaryContainer = highlight, onSecondaryContainer = ink,
             tertiaryContainer = lerp(paper, tertiary, .16f), onTertiaryContainer = ink,
             background = paper, onBackground = ink, surface = paper, onSurface = ink,
-            surfaceContainerLowest = paper, surfaceContainerLow = card, surfaceContainer = card,
-            surfaceContainerHigh = soft, surfaceContainerHighest = lerp(soft, ink, .08f),
-            surfaceVariant = soft, onSurfaceVariant = lerp(ink, paper, .14f),
-            outline = lerp(ink, paper, .34f), outlineVariant = lerp(paper, ink, .24f),
+            surfaceContainerLowest = paper,
+            surfaceContainerLow = card,
+            surfaceContainer = card,
+            surfaceContainerHigh = modal,
+            surfaceContainerHighest = highest,
+            surfaceVariant = soft,
+            onSurfaceVariant = lerp(ink, paper, if (dark) .32f else .36f),
+            outline = lerp(ink, paper, .38f),
+            outlineVariant = if (dark) lerp(soft, ink, .20f) else lerp(paper, ink, .16f),
             surfaceTint = primary, inverseSurface = ink, inverseOnSurface = paper, inversePrimary = paper,
         )
     }
 
     private fun pineColors(): ColorScheme {
         val dark = this == Pine
-        val card = if (dark) Color(0xFF1F1D2E) else Color(0xFFFFFAF3)
-        val muted = if (dark) Color(0xFF908CAA) else Color(0xFF797593)
-        val highlight = if (dark) Color(0xFF403D52) else Color(0xFFDFDAD9)
+        val card = if (dark) Color(0xFF211E31) else Color(0xFFFFFCF7)
+        val modal = if (dark) Color(0xFF2C2842) else Color(0xFFFFFFFF)
+        val muted = if (dark) Color(0xFF9F9BB8) else Color(0xFF797593)
+        val highlight = if (dark) Color(0xFF3E3A54) else Color(0xFFE6DFDA)
         val rose = if (dark) primary else Color(0xFFB4637A)
         return (if (dark) darkColorScheme() else lightColorScheme()).copy(
             primary = primary, onPrimary = onPrimary,
@@ -158,10 +173,16 @@ enum class Palette(
             primaryContainer = soft, onPrimaryContainer = ink,
             secondaryContainer = highlight, onSecondaryContainer = ink,
             background = paper, onBackground = ink, surface = paper, onSurface = ink,
-            surfaceContainerLowest = paper, surfaceContainerLow = card, surfaceContainer = card,
-            surfaceContainerHigh = soft, surfaceContainerHighest = highlight,
-            surfaceVariant = soft, onSurfaceVariant = if (dark) Color(0xFFC4A7E7) else ink,
-            outline = muted, outlineVariant = highlight, surfaceTint = rose,
+            surfaceContainerLowest = paper,
+            surfaceContainerLow = card,
+            surfaceContainer = card,
+            surfaceContainerHigh = modal,
+            surfaceContainerHighest = highlight,
+            surfaceVariant = soft,
+            onSurfaceVariant = muted,
+            outline = muted,
+            outlineVariant = highlight,
+            surfaceTint = rose,
             inverseSurface = ink, inverseOnSurface = paper, inversePrimary = if (dark) paper else soft,
             error = if (dark) Color(0xFFEB6F92) else Color(0xFFB4637A),
         )
@@ -224,13 +245,14 @@ fun AppearanceSettings() {
         Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("Tema visual", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "Actual: ${current.palette.label} · ${current.palette.mode.shortLabel}",
+                        "${current.palette.label} · ${current.palette.mode.shortLabel} (${Palette.entries.size} temas)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -256,6 +278,7 @@ fun AppearanceSettings() {
                             .selectable(active, role = Role.Tab) { modeFilter = mode },
                         shape = RoundedCornerShape(10.dp),
                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = if (active) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                     ) {
                         Box(Modifier.padding(vertical = 7.dp, horizontal = 4.dp), contentAlignment = Alignment.Center) {
                             Text(
@@ -271,30 +294,33 @@ fun AppearanceSettings() {
                 }
             }
 
-            val modesToShow = if (modeFilter == null) ThemeMode.entries else listOf(modeFilter!!)
-            modesToShow.forEach { mode ->
-                val palettes = Palette.entries.filter { it.mode == mode }
-                if (modeFilter == null) {
-                    Text(
-                        "${mode.label} (${palettes.size})",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                palettes.chunked(2).forEach { pair ->
-                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { palette ->
-                            PalettePreview(palette, current.palette == palette, Modifier.weight(1f)) {
-                                save(current.copy(palette = palette))
-                            }
-                        }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+            // Compact horizontal swatch carousel (keeps all 26 palettes reachable in 1 swipe without 1.5 screens of vertical scroll!)
+            val visiblePalettes = remember(modeFilter) {
+                if (modeFilter == null) Palette.entries else Palette.entries.filter { it.mode == modeFilter }
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                visiblePalettes.forEach { palette ->
+                    PalettePreview(
+                        palette = palette,
+                        selected = current.palette == palette,
+                        modifier = Modifier.width(138.dp).height(64.dp),
+                    ) {
+                        save(current.copy(palette = palette))
                     }
                 }
             }
+            Text(
+                "Desliza horizontalmente para ver los ${visiblePalettes.size} temas →",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
-            HorizontalDivider()
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
             Row(
                 Modifier
                     .fillMaxWidth()

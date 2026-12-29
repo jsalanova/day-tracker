@@ -536,7 +536,7 @@ internal fun HabitTimerDialog(
                 if (mode == TimerTabMode.INTERVALS) {
                     val phaseColor = when (intervalFrame.phase) {
                         IntervalPhase.WORK -> MaterialTheme.colorScheme.primary
-                        IntervalPhase.REST -> Color(0xFF2E7D6B)
+                        IntervalPhase.REST -> MaterialTheme.colorScheme.secondary
                         IntervalPhase.FINISHED -> MaterialTheme.colorScheme.tertiary
                     }
                     Surface(
@@ -575,7 +575,7 @@ internal fun HabitTimerDialog(
                     LinearProgressIndicator(
                         progress = { intervalFrame.phaseProgress.coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth().height(6.dp),
-                        color = if (intervalFrame.phase == IntervalPhase.WORK) accent else Color(0xFF2E7D6B),
+                        color = if (intervalFrame.phase == IntervalPhase.WORK) accent else MaterialTheme.colorScheme.secondary,
                         drawStopIndicator = {},
                     )
                     Text(
@@ -677,11 +677,17 @@ internal fun QuickEntryDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
                         onClick = { input = formatScaled(((count ?: min) - step).coerceAtLeast(min), scale) },
                         enabled = count != null && count > min,
-                    ) { Text("−", style = MaterialTheme.typography.titleLarge) }
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.size(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("−", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
                     OutlinedTextField(
                         value = input,
                         onValueChange = { raw -> if (raw.all { it.isDigit() || (scale > 1 && (it == ',' || it == '.')) }) input = raw },
@@ -691,10 +697,13 @@ internal fun QuickEntryDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = if (scale > 1) KeyboardType.Decimal else KeyboardType.Number),
                         isError = !valid,
                     )
-                    IconButton(
+                    FilledTonalButton(
                         onClick = { input = formatScaled(((count ?: 0) + step), scale) },
                         enabled = count != null && count <= Int.MAX_VALUE - step,
-                    ) { Text("+", style = MaterialTheme.typography.titleLarge) }
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.size(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("+", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
                 }
                 if (target > 1 || step > 1) {
                     FlowRow(
