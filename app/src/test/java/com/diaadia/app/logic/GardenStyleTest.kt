@@ -58,6 +58,9 @@ class GardenStyleTest {
 
         val autoKitsune = GardenStyle(companion = GardenCompanion.NONE, secondaryCompanion = GardenCompanion.DUCKLINGS)
         assertEquals(setOf(GardenCompanion.DUCKLINGS, GardenCompanion.KITSUNE), autoKitsune.activeCompanions(unlocked))
+
+        assertTrue("showHeroInGarden must default to true", GardenStyle().showHeroInGarden)
+        assertFalse(GardenStyle(showHeroInGarden = false).showHeroInGarden)
     }
 
     @Test fun companionBondAndDailyEventsProgressCorrectly() {

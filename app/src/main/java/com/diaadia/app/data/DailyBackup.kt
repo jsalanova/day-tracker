@@ -13,6 +13,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.diaadia.app.logic.Reminder
+import com.diaadia.app.logic.rpgProfile
 import com.diaadia.app.ui.appearance
 import com.diaadia.app.ui.gardenStyle
 import kotlinx.coroutines.Dispatchers
@@ -117,7 +118,13 @@ internal class DailyBackup(context: Context) {
                 val file = try {
                     val appearance = app.appearance()
                     HabitRepository.get(app).db.encryptedBackup(
-                        BackupAppearance(appearance.palette.key, appearance.hearts, app.gardenStyle(), Reminder.config(app)),
+                        BackupAppearance(
+                            appearance.palette.key,
+                            appearance.hearts,
+                            app.gardenStyle(),
+                            Reminder.config(app),
+                            app.rpgProfile(),
+                        ),
                         password,
                     )
                 } finally {

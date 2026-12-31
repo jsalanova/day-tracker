@@ -28,6 +28,8 @@ import com.diaadia.app.data.DailyBackup
 import com.diaadia.app.data.encryptedBackup
 import com.diaadia.app.data.restoreBackup
 import com.diaadia.app.logic.CsvExporter
+import com.diaadia.app.logic.rpgProfile
+import com.diaadia.app.logic.saveRpgProfile
 import com.diaadia.app.widget.HabitWidget
 import com.diaadia.app.widget.GardenWidget
 import kotlinx.coroutines.CancellationException
@@ -92,6 +94,7 @@ internal class BackupViewModel(app: Application) : AndroidViewModel(app) {
                         current.hearts,
                         context.gardenStyle(),
                         com.diaadia.app.logic.Reminder.config(context),
+                        context.rpgProfile(),
                     ),
                     password,
                 )
@@ -133,10 +136,11 @@ internal class BackupViewModel(app: Application) : AndroidViewModel(app) {
                     val savedAppearance = context.getSharedPreferences("appearance", Context.MODE_PRIVATE).edit()
                         .putString("palette", appearance.palette).putBoolean("hearts", appearance.hearts).commit()
                     val savedGarden = context.saveGardenStyle(appearance.gardenStyle)
+                    val savedRpg = context.saveRpgProfile(appearance.rpgProfile, commit = true)
                     val savedReminder = appearance.reminder?.let {
                         com.diaadia.app.logic.Reminder.restoreConfig(context, it)
                     } ?: true
-                    val saved = savedAppearance && savedGarden && savedReminder
+                    val saved = savedAppearance && savedGarden && savedRpg && savedReminder
                     com.diaadia.app.logic.Reminder.schedule(context, com.diaadia.app.data.HabitRepository.get(context).habits(), changed = true)
                     com.diaadia.app.logic.Reminder.refresh(context)
                     HabitWidget().updateAll(context)

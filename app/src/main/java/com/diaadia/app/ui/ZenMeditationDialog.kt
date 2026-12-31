@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.diaadia.app.data.Mood
+import com.diaadia.app.logic.AvatarConfig
 import com.diaadia.app.logic.BreathPhaseKind
 import com.diaadia.app.logic.BreathingFrame
 import com.diaadia.app.logic.DailyGardenEvent
@@ -119,7 +120,9 @@ internal fun ZenGardenFullscreenDialog(
     todayMood: Mood?,
     vacationPaused: Boolean,
     allDoneToday: Boolean,
+    heroName: String = "Aventurero",
     heroAvatar: String,
+    heroAvatarConfig: AvatarConfig = AvatarConfig(),
     heroLevel: Int,
     audioEnabled: Boolean,
     onToggleAudio: () -> Unit,
@@ -253,7 +256,9 @@ internal fun ZenGardenFullscreenDialog(
                     todayMood = todayMood,
                     vacationPaused = vacationPaused,
                     allDoneToday = allDoneToday,
+                    heroName = heroName,
                     heroAvatar = heroAvatar,
+                    heroAvatarConfig = heroAvatarConfig,
                     heroLevel = heroLevel,
                     audioEnabled = activeSoundCount > 0,
                     onToggleAudio = ::toggleQuickSound,

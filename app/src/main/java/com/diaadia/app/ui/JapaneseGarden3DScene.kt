@@ -59,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.diaadia.app.data.Mood
+import com.diaadia.app.logic.AvatarConfig
+import com.diaadia.app.logic.AvatarPayloadSerializer
 import com.diaadia.app.logic.DailyGardenEvent
 import com.diaadia.app.logic.GardenBackdrop
 import com.diaadia.app.logic.GardenBloom
@@ -152,7 +154,7 @@ private fun mimeTypeAndEncodingFor(path: String): Pair<String, String?> = when {
     else -> "application/octet-stream" to null
 }
 
-private fun buildGarden3DStateJson(
+internal fun buildGarden3DStateJson(
     stats: List<HabitStats>,
     gardenState: JapaneseGardenState,
     style: GardenStyle,
@@ -163,6 +165,9 @@ private fun buildGarden3DStateJson(
     companionDisplayName: String,
     dailyEvent: DailyGardenEvent,
     dailyGiftAvailable: Boolean,
+    heroName: String = "Aventurero",
+    heroAvatarConfig: AvatarConfig = AvatarConfig(),
+    heroLevel: Int = 1,
 ): String {
     val todayDate = LocalDate.now()
     val effectiveSeason = style.season.resolveForMonth(todayDate.monthValue)
@@ -196,6 +201,9 @@ private fun buildGarden3DStateJson(
         put("backdrop", if (nightMode) "NIGHT" else effectiveBackdrop.name)
         put("structure", style.structure.name)
         put("companionName", companionDisplayName)
+        put("showHero", style.showHeroInGarden)
+        put("heroName", heroName.ifBlank { "Aventurero" })
+        put("heroAvatar", AvatarPayloadSerializer.toViewerJsonObject(heroAvatarConfig, heroLevel))
         // Always welcome the 3D skeletal Fox when Kitsune is active OR no other companion overrides it
         put("showKitsune", GardenCompanion.KITSUNE in activeCompanions || activeCompanions.isEmpty())
         put("showDucklings", GardenCompanion.DUCKLINGS in activeCompanions)
@@ -230,7 +238,9 @@ internal fun JapaneseGarden3DScene(
     wateringSeq: Int = 0,
     habitSpecies: Map<Long, HabitPlantSpecies> = emptyMap(),
     onQuickWater: ((Long) -> Unit)? = null,
+    heroName: String = "Aventurero",
     heroAvatar: String = "🧙",
+    heroAvatarConfig: AvatarConfig = AvatarConfig(),
     heroLevel: Int = 1,
     onOpenHero: (() -> Unit)? = null,
     onOpenZenMode: (() -> Unit)? = null,
@@ -265,6 +275,9 @@ internal fun JapaneseGarden3DScene(
         companionDisplayName,
         dailyEvent,
         dailyGiftAvailable,
+        heroName,
+        heroAvatarConfig,
+        heroLevel,
     ) {
         buildGarden3DStateJson(
             stats = stats,
@@ -277,6 +290,9 @@ internal fun JapaneseGarden3DScene(
             companionDisplayName = companionDisplayName,
             dailyEvent = dailyEvent,
             dailyGiftAvailable = dailyGiftAvailable,
+            heroName = heroName,
+            heroAvatarConfig = heroAvatarConfig,
+            heroLevel = heroLevel,
         )
     }
 
@@ -310,6 +326,7 @@ internal fun JapaneseGarden3DScene(
     DisposableEffect(Unit) {
         onDispose {
             webViewRef?.apply {
+                runCatching { evaluateJavascript("window.disposeGardenScene && window.disposeGardenScene()", null) }
                 stopLoading()
                 removeJavascriptInterface("AndroidGarden")
                 destroy()
@@ -381,8 +398,11 @@ internal fun JapaneseGarden3DScene(
                             ): WebResourceResponse? {
                                 val uri = request.url ?: return null
                                 if (uri.host != GARDEN_3D_HOST) return null
-                                val rawPath = uri.path.orEmpty().trimStart('/').ifEmpty { "index.html" }
-                                val safePath = rawPath.replace("..", "")
+                                val rawPath = uri.encodedPath.orEmpty().trimStart('/').ifEmpty { "index.html" }
+                                if (rawPath.contains("..") || rawPath.contains('\\') || rawPath.contains('%') || rawPath.contains('\u0000')) {
+                                    return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), null)
+                                }
+                                val safePath = rawPath
                                 return try {
                                     val stream = ctx.assets.open("garden3d/$safePath")
                                     val (mime, encoding) = mimeTypeAndEncodingFor(safePath)

@@ -1,7 +1,15 @@
 package com.diaadia.app.data
 
+import android.content.Context
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import com.diaadia.app.logic.AvatarBaseAppearance
+import com.diaadia.app.logic.AvatarConfig
+import com.diaadia.app.logic.AvatarEquipment
+import com.diaadia.app.logic.AvatarGender
+import com.diaadia.app.logic.AvatarProgressionEvaluator
+import com.diaadia.app.logic.AvatarRace
+import com.diaadia.app.logic.AvatarSceneConfig
 import com.diaadia.app.logic.GardenBackdrop
 import com.diaadia.app.logic.GardenCompanion
 import com.diaadia.app.logic.GardenDecor
@@ -11,11 +19,23 @@ import com.diaadia.app.logic.GardenStyle
 import com.diaadia.app.logic.PlantSpecies
 import com.diaadia.app.logic.PotStyle
 import com.diaadia.app.logic.Reminder
+import com.diaadia.app.logic.RpgProfile
+import com.diaadia.app.logic.buildCharacterSheet
+import com.diaadia.app.logic.computeStats
+import com.diaadia.app.logic.rpgProfile
+import com.diaadia.app.logic.saveRpgProfile
+import com.diaadia.app.ui.gardenStyle
+import com.diaadia.app.ui.saveGardenStyle
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.EOFException
 import java.time.LocalTime
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -91,6 +111,36 @@ class BackupTest {
                 TimeCapsule(1, "Un mes", "Sigue así", 100, CapsuleTrigger.STREAK, 30),
             )
             letters.forEach { dao.saveCapsule(it) }
+            val heroProfile = RpgProfile(
+                name = "Arwen",
+                avatar = "🧝",
+                alignment = "Sabio Sereno",
+                avatarConfig = AvatarConfig(
+                    race = AvatarRace.ELF,
+                    gender = AvatarGender.FEMININE,
+                    baseAppearance = AvatarBaseAppearance(
+                        skinToneId = "porcelain",
+                        hairStyleId = "swept_long",
+                        hairColorId = "silver",
+                        eyeColorId = "emerald",
+                        facialHairId = "none",
+                        baseOutfitStyleId = "scholar",
+                        baseOutfitColorId = "plum",
+                        accentColorId = "gold_accent",
+                    ),
+                    equipment = AvatarEquipment(
+                        headId = "head_star_circlet",
+                        outfitId = "outfit_archmage_robes",
+                        backId = "back_floating_grimoire",
+                        handId = "hand_arcane_staff",
+                    ),
+                    scene = AvatarSceneConfig(
+                        groundStyleId = "rivendell_flagstones",
+                        backdropStyleId = "middle_earth_night",
+                    ),
+                ),
+                seenUnlockIds = setOf("head_star_circlet", "hand_arcane_staff"),
+            )
             val appearance = BackupAppearance(
                 palette = "rose",
                 hearts = true,
@@ -98,10 +148,14 @@ class BackupTest {
                     PlantSpecies.SAKURA, PotStyle.GOLDEN, GardenDecor.FIREFLIES,
                     GardenBackdrop.NIGHT, GardenSeason.AUTUMN, GardenCompanion.CRANE,
                     GardenStructure.TORII_GATE, syncMoodWeather = false,
+                    showHeroInGarden = false,
                 ),
                 reminder = Reminder.Config(true, listOf(LocalTime.of(9, 0), LocalTime.of(21, 30))),
+                rpgProfile = heroProfile,
             )
-            val bytes = db.backup(appearance)
+            val password = "clave-segura-avatar-16".toCharArray()
+            val encrypted = db.encryptedBackup(appearance, password)
+            val bytes = BackupCipher.decrypt(encrypted.inputStream(), password)
             dao.delete(1)
             dao.saveJournal(JournalEntry(100, Mood.GREAT))
             try {
@@ -111,7 +165,38 @@ class BackupTest {
                 assertEquals(null, dao.habit(1))
                 assertEquals(Mood.GREAT, dao.observeJournal().first().single().mood)
             }
-            assertEquals(appearance, db.restoreBackup(bytes, setOf("rose")))
+            // Truncated -16 payload must roll back atomically without mutating local data
+            try {
+                db.restoreBackup(bytes.copyOf(bytes.size - 12), setOf("rose"))
+                fail("No se admiten payloads -16 truncados")
+            } catch (_: EOFException) {
+                assertEquals(null, dao.habit(1))
+                assertEquals(Mood.GREAT, dao.observeJournal().first().single().mood)
+            } catch (_: IllegalArgumentException) {
+                assertEquals(null, dao.habit(1))
+                assertEquals(Mood.GREAT, dao.observeJournal().first().single().mood)
+            }
+            // Corrupt allow-list value inside -16 avatar block (replace "rivendell_flagstones" with equal-length invalid ID)
+            val corruptStr = "rivendell_flagstones".toByteArray()
+            val replacement = "mordor_unknown_floor".toByteArray()
+            assertEquals(corruptStr.size, replacement.size)
+            val corruptBytes = bytes.copyOf()
+            val idx = (0..corruptBytes.size - corruptStr.size).first { start ->
+                corruptStr.indices.all { offset -> corruptBytes[start + offset] == corruptStr[offset] }
+            }
+            replacement.copyInto(corruptBytes, destinationOffset = idx)
+            try {
+                db.restoreBackup(corruptBytes, setOf("rose"))
+                fail("No se admiten IDs de escenario fuera de allow-list")
+            } catch (_: IllegalArgumentException) {
+                assertEquals(null, dao.habit(1))
+                assertEquals(Mood.GREAT, dao.observeJournal().first().single().mood)
+            }
+
+            val restored = db.restoreBackup(bytes, setOf("rose"))
+            assertEquals(appearance, restored)
+            assertFalse(restored.gardenStyle.showHeroInGarden)
+            assertEquals(heroProfile, restored.rpgProfile)
             assertEquals(habit, dao.habit(1))
             assertEquals(monthly, dao.habit(2))
             assertEquals(entry1, dao.entry(1, 100))
@@ -122,8 +207,25 @@ class BackupTest {
             assertEquals(Vacation(101, 103), dao.vacations().single())
             assertEquals("Leer", dao.observeTemplates().first().single().name)
             assertEquals(letters, dao.observeCapsules().first())
-            val oldBackup = java.io.ByteArrayOutputStream()
-            java.io.DataOutputStream(oldBackup).use { output ->
+
+            // Verify real SharedPreferences persistence of restored RpgProfile + showHeroInGarden
+            val rpgPrefs = context.getSharedPreferences("rpg_profile", Context.MODE_PRIVATE)
+            val gardenPrefs = context.getSharedPreferences("garden_style", Context.MODE_PRIVATE)
+            rpgPrefs.edit().clear().commit()
+            gardenPrefs.edit().clear().commit()
+            try {
+                assertTrue(context.saveRpgProfile(restored.rpgProfile, commit = true))
+                assertTrue(context.saveGardenStyle(restored.gardenStyle))
+                assertEquals(heroProfile, context.rpgProfile())
+                assertFalse(context.gardenStyle().showHeroInGarden)
+            } finally {
+                rpgPrefs.edit().clear().commit()
+                gardenPrefs.edit().clear().commit()
+            }
+
+            // Legacy v0 backup restores cleanly with default RpgProfile and showHeroInGarden = true
+            val oldBackup = ByteArrayOutputStream()
+            DataOutputStream(oldBackup).use { output ->
                 output.writeInt(4)
                 output.writeBytes("rose")
                 output.writeBoolean(true)
@@ -135,9 +237,73 @@ class BackupTest {
                 }
                 repeat(5) { output.writeInt(0) }
             }
-            assertEquals(BackupAppearance("rose", true), db.restoreBackup(oldBackup.toByteArray(), setOf("rose")))
+            val restoredV0 = db.restoreBackup(oldBackup.toByteArray(), setOf("rose"))
+            assertEquals(BackupAppearance("rose", true), restoredV0)
+            assertTrue(restoredV0.gardenStyle.showHeroInGarden)
+            assertEquals(RpgProfile(), restoredV0.rpgProfile)
             assertEquals(original, dao.habit(1))
             assertEquals(emptyList<TimeCapsule>(), dao.observeCapsules().first())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun legacyFormat15RestoresDefaultsAndRecalculatesRetroactiveUnlocks() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val today = 20_500L
+            fun writeField(out: DataOutputStream, v: String?) {
+                val b = v?.toByteArray()
+                out.writeInt(b?.size ?: -1)
+                if (b != null) out.write(b)
+            }
+            val legacy15 = ByteArrayOutputStream()
+            DataOutputStream(legacy15).use { out ->
+                out.writeInt(TEMPLATE_PRO_FORMAT)
+                writeField(out, "rose")
+                out.writeBoolean(false)
+                // 1 Habit (STR, created 30 days ago)
+                out.writeInt(1)
+                listOf(
+                    "1", "Pesas", "⚔️", "42", "1", "MINIMUM", "${today - 30}", "0", "", "", "",
+                    "", "", "0", "0", "-1", "0", "1", "ANY", "", "0", "0", "0", "", "", "0",
+                    "0", "0", "0", "0", "STANDARD", "1", "", "0", "0", "", "STR",
+                ).forEach { writeField(out, it) }
+                // 25 Entries -> unlocks Global Level 2+ and STR 11+ items retroactively!
+                out.writeInt(25)
+                for (d in 0 until 25) {
+                    listOf(
+                        "1", "${today - d}", "1", "", "0", "0", "", "", "", "0", "", "",
+                    ).forEach { writeField(out, it) }
+                }
+                // Empty Template, JournalEntry, Vacation, PauseSession, TimeCapsule
+                repeat(5) { out.writeInt(0) }
+                // Classic -15 GardenStyle + no reminder
+                writeField(out, PlantSpecies.SAKURA.name)
+                writeField(out, PotStyle.CERAMIC.name)
+                writeField(out, GardenDecor.PEBBLES.name)
+                writeField(out, GardenBackdrop.DAWN.name)
+                writeField(out, GardenSeason.SPRING.name)
+                writeField(out, GardenCompanion.KITSUNE.name)
+                writeField(out, GardenStructure.NONE.name)
+                out.writeBoolean(true)
+                out.writeBoolean(false)
+            }
+
+            val restored = db.restoreBackup(legacy15.toByteArray(), setOf("rose"))
+            assertTrue(restored.gardenStyle.showHeroInGarden)
+            assertEquals(RpgProfile(), restored.rpgProfile)
+            assertEquals(GardenCompanion.KITSUNE, restored.gardenStyle.companion)
+
+            val habits = db.dao().observeHabits().first()
+            val entries = db.dao().observeEntries().first()
+            val stats = habits.map { h -> computeStats(h, entries.filter { it.habitId == h.id }, today) }
+            val sheet = buildCharacterSheet(activeStats = stats, today = today)
+            val unlocked = AvatarProgressionEvaluator.unlockedItemIds(sheet)
+            assertTrue("Expected Level 2+ unlock recalculated from restored XP", "head_feather_hat" in unlocked)
+            assertTrue("Expected STR 11+ unlock recalculated from restored XP", "hand_iron_greatsword" in unlocked)
         } finally {
             db.close()
         }

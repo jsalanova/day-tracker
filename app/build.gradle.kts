@@ -25,8 +25,8 @@ val hasReleaseSigning = releaseKeystorePath != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
 
-val configuredVersionCode = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull() ?: 10400
-val configuredVersionName = providers.gradleProperty("appVersionName").orNull?.takeIf { it.isNotBlank() } ?: "1.4.0"
+val configuredVersionCode = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull() ?: 10500
+val configuredVersionName = providers.gradleProperty("appVersionName").orNull?.takeIf { it.isNotBlank() } ?: "1.5.0"
 
 android {
     namespace = "com.diaadia.app"

@@ -1,8 +1,20 @@
 import * as THREE from 'three';
 import { OrbitControls } from './lib/OrbitControls.js';
 import { GLTFLoader } from './lib/GLTFLoader.js';
+import { createAvatarController } from './avatar3d.js';
+import {
+  PROMENADE_NODES,
+  SOCIAL_COOLDOWN_SEC,
+  nearestPromenadeNode,
+  pickScenicNode,
+  planPathToPoint,
+  planPromenadePath,
+  shouldTriggerSocialGreeting,
+  stepAgentMotion,
+} from './garden_nav.js';
 import {
   createGhibliToonRamp,
+  addGhibliOutline,
   createWatercolorPaperDataUrl,
   createContactShadowTexture,
   createSunbeamTexture,
@@ -46,6 +58,9 @@ const state = {
   backdrop: 'AUTO',        // AUTO, DAWN, SUNSET, NIGHT
   structure: 'NONE',       // NONE, TORII_GATE, TEA_HOUSE, BAMBOO_FOUNTAIN
   companionName: 'Kitsune',
+  showHero: true,
+  heroName: 'Aventurero',
+  heroAvatar: null,
   showKitsune: true,
   showDucklings: false,
   showCat: false,
@@ -214,22 +229,6 @@ scene.add(underBounceLight);
 
 // ── Ghibli Cel-Shaded Watercolor Materials & Warm-Sepia Hand-Inked Outlines ────
 const ghibliRamp = createGhibliToonRamp();
-const inkOutlineMats = new Map();
-
-function getInkMat(inkColor = 0x4a3d32) {
-  if (!inkOutlineMats.has(inkColor)) {
-    inkOutlineMats.set(inkColor, new THREE.MeshBasicMaterial({ color: inkColor, side: THREE.BackSide }));
-  }
-  return inkOutlineMats.get(inkColor);
-}
-
-function addGhibliOutline(mesh, thickness = 1.045, inkColor = 0x4a3d32) {
-  const hull = new THREE.Mesh(mesh.geometry, getInkMat(inkColor));
-  hull.scale.setScalar(thickness);
-  hull.renderOrder = -1;
-  mesh.add(hull);
-  return mesh;
-}
 
 function matToon(color = 0xffffff, extra = {}) {
   return new THREE.MeshToonMaterial({ color, gradientMap: ghibliRamp, ...extra });
@@ -1480,7 +1479,7 @@ worldGroup.add(floatingLantern);
 
 // ── REAL 3D SKELETAL ANIMATED FOX (fox.glb via GLTFLoader + AnimationMixer!) ──
 let foxRoot = new THREE.Group();
-foxRoot.position.set(2.15, foxGroundHeight(2.15, 2.05), 2.05);
+foxRoot.position.set(2.05, foxGroundHeight(2.05, 2.15), 2.15);
 foxRoot.name = 'kitsune';
 worldGroup.add(foxRoot);
 
@@ -1554,45 +1553,242 @@ gltfLoader.load(
   (err) => console.error('Fox GLB load error:', err)
 );
 
-const foxWaypoints = [
-  new THREE.Vector3(2.35, 0, 2.05),
-  new THREE.Vector3(0.45, 0, 2.65),
-  new THREE.Vector3(-1.85, 0, 2.35),
-  new THREE.Vector3(-3.35, 0, 0.75),
-  new THREE.Vector3(3.35, 0, 0.35),
-  new THREE.Vector3(2.75, 0, -2.55),
-];
+function getDynamicObstacles() {
+  const obs = [];
+  if (typeof plantNodes !== 'undefined') {
+    plantNodes.forEach((node) => {
+      obs.push({ x: node.position.x, z: node.position.z, r: 0.56 });
+    });
+  }
+  if (typeof dailyGiftGroup !== 'undefined' && dailyGiftGroup.visible) {
+    obs.push({ x: dailyGiftGroup.position.x, z: dailyGiftGroup.position.z, r: 0.42 });
+  }
+  if (state.structure === 'BAMBOO_FOUNTAIN') {
+    obs.push({ x: 2.48, z: 0.65, r: 0.56 });
+  }
+  return obs;
+}
 
 const foxAI = {
-  mode: 'IDLE', // IDLE, WALK, RUN, HAPPY
-  target: new THREE.Vector3(2.35, 0, 2.05),
-  timer: 2.2,
+  mode: 'IDLE', // IDLE, WALK, RUN, HAPPY, SOCIAL
+  timer: 2.4,
   happyTimer: 0,
   happyPhase: 0,
-  waypointIdx: 0,
+  happyBaseYaw: 0,
+  faceTargetYaw: null,
+  nodeIdx: 5, // SE_step
+  reservedNodeIdx: -1,
+  pendingDiverge: false,
+  nav: { x: 2.05, z: 2.15, path: [], walkElapsed: 0, stallTimer: 0, anchorX: 2.05, anchorZ: 2.15 },
 };
 
 function directFoxTo(x, z, fast = false) {
-  // Clamp safely on dry mossy shore (never walk inside the pond!)
-  let tx = THREE.MathUtils.clamp(x, -4.6, 4.6);
-  let tz = THREE.MathUtils.clamp(z, -3.6, 4.2);
-  if (pondDistNorm(tx, tz) < 1.18) {
-    const a = Math.atan2(tz - POND_CZ, tx - POND_CX);
-    tx = POND_CX + Math.cos(a) * POND_RX * 1.24;
-    tz = POND_CZ + Math.sin(a) * POND_RZ * 1.24;
-  }
-  const r = Math.hypot(tx, tz);
-  if (r > ISLAND_RADIUS - 1.1) {
-    const sc = (ISLAND_RADIUS - 1.1) / r;
-    tx *= sc;
-    tz *= sc;
-  }
-  foxAI.target.set(tx, terrainHeight(tx, tz), tz);
-  const dist = Math.hypot(tx - foxRoot.position.x, tz - foxRoot.position.z);
-  foxAI.mode = fast || dist > 3.2 ? 'RUN' : 'WALK';
+  const dyn = getDynamicObstacles();
+  const otherPos = heroRoot.visible ? { x: heroRoot.position.x, z: heroRoot.position.z } : null;
+  foxAI.nav.x = foxRoot.position.x;
+  foxAI.nav.z = foxRoot.position.z;
+  const path = planPathToPoint(foxAI.nav, x, z, {
+    dynamicObstacles: dyn,
+    otherPos,
+    minOtherSep: 1.32,
+  });
+  foxAI.nav.path = path;
+  foxAI.nav.walkElapsed = 0;
+  foxAI.nav.stallTimer = 0;
+  foxAI.nav.anchorX = foxAI.nav.x;
+  foxAI.nav.anchorZ = foxAI.nav.z;
+  foxAI.reservedNodeIdx = path.length > 0 && path[path.length - 1].nodeIdx != null ? path[path.length - 1].nodeIdx : -1;
+  foxAI.faceTargetYaw = null;
   foxAI.happyTimer = 0;
+  const goal = path[path.length - 1] || foxAI.nav;
+  const dist = Math.hypot(goal.x - foxAI.nav.x, goal.z - foxAI.nav.z);
+  foxAI.mode = fast || dist > 3.2 ? 'RUN' : 'WALK';
   fadeFoxAction(foxAI.mode === 'RUN' ? 'Run' : 'Walk', 0.22);
 }
+
+function directFoxToPromenadeNode(goalIdx) {
+  const dyn = getDynamicObstacles();
+  const otherPos = heroRoot.visible ? { x: heroRoot.position.x, z: heroRoot.position.z } : null;
+  foxAI.nav.x = foxRoot.position.x;
+  foxAI.nav.z = foxRoot.position.z;
+  const startIdx = nearestPromenadeNode(foxAI.nav.x, foxAI.nav.z, dyn);
+  const path = planPromenadePath(startIdx, goalIdx, dyn, otherPos);
+  foxAI.nav.path = path;
+  foxAI.nav.walkElapsed = 0;
+  foxAI.nav.stallTimer = 0;
+  foxAI.nav.anchorX = foxAI.nav.x;
+  foxAI.nav.anchorZ = foxAI.nav.z;
+  foxAI.reservedNodeIdx = goalIdx;
+  foxAI.faceTargetYaw = null;
+  foxAI.happyTimer = 0;
+  foxAI.mode = 'WALK';
+  fadeFoxAction('Walk', 0.24);
+}
+
+// ── Living Interactive 3D Hero Avatar on the Island (Fault-Isolated!) ─────────
+const heroRoot = new THREE.Group();
+heroRoot.name = 'garden_hero';
+heroRoot.position.set(-1.75, foxGroundHeight(-1.75, 2.52), 2.52);
+heroRoot.rotation.y = 0.28;
+worldGroup.add(heroRoot);
+
+const heroShadowDisc = new THREE.Mesh(contactShadowGeo, contactShadowMat);
+heroShadowDisc.scale.set(0.86, 1, 0.86);
+heroShadowDisc.position.y = 0.025;
+heroRoot.add(heroShadowDisc);
+
+let heroAvatarCtrl = null;
+let heroInitFailed = false;
+let socialCooldown = 8.0;
+
+const heroAI = {
+  mode: 'IDLE', // IDLE, WALK, EMOTE, SOCIAL
+  timer: 4.0,
+  emoteTimer: 0,
+  faceTargetYaw: null,
+  nodeIdx: 1, // SW_step
+  reservedNodeIdx: -1,
+  pendingDiverge: false,
+  nav: { x: -1.75, z: 2.52, path: [], walkElapsed: 0, stallTimer: 0, anchorX: -1.75, anchorZ: 2.52 },
+};
+
+function directHeroToPromenadeNode(goalIdx) {
+  const dyn = getDynamicObstacles();
+  const otherPos = foxRoot.visible ? { x: foxRoot.position.x, z: foxRoot.position.z } : null;
+  heroAI.nav.x = heroRoot.position.x;
+  heroAI.nav.z = heroRoot.position.z;
+  const startIdx = nearestPromenadeNode(heroAI.nav.x, heroAI.nav.z, dyn);
+  const path = planPromenadePath(startIdx, goalIdx, dyn, otherPos);
+  heroAI.nav.path = path;
+  heroAI.nav.walkElapsed = 0;
+  heroAI.nav.stallTimer = 0;
+  heroAI.nav.anchorX = heroAI.nav.x;
+  heroAI.nav.anchorZ = heroAI.nav.z;
+  heroAI.reservedNodeIdx = goalIdx;
+  heroAI.faceTargetYaw = null;
+  heroAI.emoteTimer = 0;
+  heroAI.mode = 'WALK';
+  try {
+    heroAvatarCtrl?.setMode('WALK');
+  } catch (err) {
+    console.error('Hero setMode error:', err);
+  }
+}
+
+function triggerHeroFoxGreeting() {
+  if (!heroRoot.visible || !heroAvatarCtrl || !foxRoot.visible) return;
+  socialCooldown = SOCIAL_COOLDOWN_SEC;
+  heroAI.nav.path = [];
+  foxAI.nav.path = [];
+  heroAI.reservedNodeIdx = -1;
+  foxAI.reservedNodeIdx = -1;
+
+  const hToF = Math.atan2(foxRoot.position.x - heroRoot.position.x, foxRoot.position.z - heroRoot.position.z);
+  const fToH = Math.atan2(heroRoot.position.x - foxRoot.position.x, heroRoot.position.z - foxRoot.position.z);
+
+  heroAI.mode = 'SOCIAL';
+  heroAI.emoteTimer = 2.05;
+  heroAI.faceTargetYaw = hToF;
+  heroAI.pendingDiverge = true;
+
+  foxAI.mode = 'SOCIAL';
+  foxAI.happyTimer = 2.05;
+  foxAI.happyPhase = 0;
+  foxAI.happyBaseYaw = fToH;
+  foxAI.faceTargetYaw = fToH;
+  foxAI.pendingDiverge = true;
+  fadeFoxAction('Survey', 0.22);
+
+  try {
+    heroAvatarCtrl.setMode('IDLE');
+    heroAvatarCtrl.triggerEmote('WAVE');
+  } catch (err) {
+    console.error('Hero social wave error:', err);
+  }
+
+  const midX = (heroRoot.position.x + foxRoot.position.x) * 0.5;
+  const midZ = (heroRoot.position.z + foxRoot.position.z) * 0.5;
+  const midY = Math.max(heroRoot.position.y, foxRoot.position.y) + 0.85;
+  spawnBurst(midX, midY, midZ, 0xff9ec2, 5, 'heart');
+  spawnBurst(midX, midY + 0.12, midZ, 0xffe57f, 6, 'sparkle');
+}
+
+function syncHeroAvatar(showHero, heroAvatarData) {
+  const visible = Boolean(showHero) && !heroInitFailed;
+  heroRoot.visible = visible;
+  if (!visible) return;
+  try {
+    if (!heroAvatarCtrl) {
+      heroAvatarCtrl = createAvatarController(THREE, ghibliRamp, heroAvatarData || undefined);
+      heroAvatarCtrl.group.scale.setScalar(0.68);
+      heroRoot.add(heroAvatarCtrl.group);
+    } else if (heroAvatarData) {
+      heroAvatarCtrl.applyState(heroAvatarData);
+    }
+  } catch (err) {
+    heroInitFailed = true;
+    heroRoot.visible = false;
+    console.error('Hero 3D isolated build failure:', err);
+  }
+}
+
+function triggerHeroWave(showGreetingToast = true, facePos = null) {
+  if (!heroRoot.visible || !heroAvatarCtrl) return;
+  const target = facePos || camera.position;
+  const dx = target.x - heroRoot.position.x;
+  const dz = target.z - heroRoot.position.z;
+  heroAI.faceTargetYaw = Math.atan2(dx, dz);
+  heroAI.nav.path = [];
+  heroAI.reservedNodeIdx = -1;
+  heroAI.mode = 'EMOTE';
+  heroAI.emoteTimer = 1.85;
+  try {
+    heroAvatarCtrl.setMode('IDLE');
+    heroAvatarCtrl.triggerEmote('WAVE');
+  } catch (err) {
+    console.error('Hero wave error:', err);
+  }
+  spawnBurst(heroRoot.position.x, heroRoot.position.y + 1.08, heroRoot.position.z, 0xffe066, 10, 'sparkle');
+  if (showGreetingToast) {
+    showToast(`👋 ¡${state.heroName || 'Aventurero'} te saluda desde el jardín!`);
+    // Subtle companion awareness: nearby idle Fox glances curiously toward Hero!
+    if (
+      foxRoot.visible &&
+      foxAI.mode === 'IDLE' &&
+      Math.hypot(foxRoot.position.x - heroRoot.position.x, foxRoot.position.z - heroRoot.position.z) < 2.8
+    ) {
+      foxAI.faceTargetYaw = Math.atan2(
+        heroRoot.position.x - foxRoot.position.x,
+        heroRoot.position.z - foxRoot.position.z
+      );
+    }
+  }
+}
+
+function triggerHeroCelebrate(targetPos = null) {
+  if (!heroRoot.visible || !heroAvatarCtrl) return;
+  if (targetPos) {
+    const dx = targetPos.x - heroRoot.position.x;
+    const dz = targetPos.z - heroRoot.position.z;
+    if (Math.hypot(dx, dz) > 0.05) {
+      heroAI.faceTargetYaw = Math.atan2(dx, dz);
+    }
+  }
+  heroAI.nav.path = [];
+  heroAI.reservedNodeIdx = -1;
+  heroAI.mode = 'EMOTE';
+  heroAI.emoteTimer = 2.25;
+  try {
+    heroAvatarCtrl.setMode('IDLE');
+    heroAvatarCtrl.triggerEmote('CELEBRATE');
+  } catch (err) {
+    console.error('Hero celebrate error:', err);
+  }
+  spawnBurst(heroRoot.position.x, heroRoot.position.y + 1.15, heroRoot.position.z, 0xffe57f, 10, 'sparkle');
+}
+
+// Mount initial starter hero gracefully (updated incrementally on first updateGardenState)
+syncHeroAvatar(state.showHero, state.heroAvatar);
 
 // ── Optional 3D Ducklings Companion on Pond ────────────────────────────────────
 const ducklingsGroup = new THREE.Group();
@@ -1748,7 +1944,10 @@ function triggerFeedKoi(x = 0.0, z = -0.35) {
   waterUniforms.uRippleCenter.value.set(x, z);
   waterUniforms.uRippleAge.value = 0.0;
   spawnBurst(x, 0.05, z, 0xe8a84a, 6, 'sparkle');
-  if (state.showKitsune) directFoxTo(x * 0.7, 2.05, false);
+  if (state.showKitsune) directFoxTo(x * 0.65, 2.38, false);
+  if (heroRoot.visible && heroAI.mode === 'IDLE') {
+    heroAI.faceTargetYaw = Math.atan2(x - heroRoot.position.x, z - heroRoot.position.z);
+  }
   showToast('🐟 ¡Los koi acuden a comer!');
 }
 
@@ -2197,6 +2396,7 @@ function applyAtmosphere() {
   if (lanternCoreMat) lanternCoreMat.emissiveIntensity = lit ? 1.8 : 0.08;
 
   foxRoot.visible = state.showKitsune;
+  syncHeroAvatar(state.showHero, state.heroAvatar);
   ducklingsGroup.visible = state.showDucklings;
   frogGroup.visible = state.showFrog;
   lilyPads.forEach((p) => (p.visible = state.showFrog));
@@ -2250,7 +2450,13 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     return;
   }
 
-  // 2. Check 3D Fox tap (Pet!)
+  // 2. Check 3D Hero tap (Wave greeting + particles + toast without leaving Garden!)
+  if (heroRoot.visible && raycaster.intersectObject(heroRoot, true).length > 0) {
+    triggerHeroWave();
+    return;
+  }
+
+  // 3. Check 3D Fox tap (Pet!)
   if (foxRoot.visible && raycaster.intersectObject(foxRoot, true).length > 0) {
     triggerPetFox();
     if (window.AndroidGarden?.onCareInteraction) window.AndroidGarden.onCareInteraction();
@@ -2308,16 +2514,32 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 
 function triggerPetFox() {
   foxAI.mode = 'HAPPY';
-  foxAI.happyTimer = 2.0;
+  foxAI.happyTimer = 1.85;
   foxAI.happyPhase = 0;
+  foxAI.nav.path = [];
+  foxAI.reservedNodeIdx = -1;
+  foxAI.happyBaseYaw = Math.atan2(camera.position.x - foxRoot.position.x, camera.position.z - foxRoot.position.z);
+  foxAI.faceTargetYaw = foxAI.happyBaseYaw;
   fadeFoxAction('Survey', 0.15);
   spawnBurst(foxRoot.position.x, foxRoot.position.y + 0.65, foxRoot.position.z, 0xff7aa2, 10, 'heart');
   showToast(`💖 ${state.companionName} salta feliz contigo`);
+  // Warm companion reaction: if Hero is idle nearby, Hero turns and waves gently!
+  if (
+    heroRoot.visible &&
+    heroAI.mode === 'IDLE' &&
+    Math.hypot(heroRoot.position.x - foxRoot.position.x, heroRoot.position.z - foxRoot.position.z) < 3.0
+  ) {
+    triggerHeroWave(false, foxRoot.position);
+  }
 }
 
 function triggerBreeze() {
   spawnBurst(-2.4, 2.5, -1.5, state.season === 'AUTUMN' ? 0xe86b35 : state.season === 'WINTER' ? 0xffffff : 0xffb7ce, 16, 'sparkle');
   if (foxRoot.visible && foxAI.mode === 'IDLE') triggerPetFox();
+  if (heroRoot.visible && heroAI.mode === 'IDLE') {
+    heroAI.timer = Math.max(heroAI.timer, 2.2);
+    heroAI.faceTargetYaw = Math.atan2(-2.4 - heroRoot.position.x, -1.5 - heroRoot.position.z);
+  }
   showToast('🌸 Brisa serena recorre tu santuario 3D');
 }
 
@@ -2354,11 +2576,19 @@ window.triggerGardenAction = function (action, habitId) {
       spawnBurst(node.position.x, node.position.y + 0.25, node.position.z, 0x7fd8ff, 12, 'drop');
       spawnBurst(node.position.x, node.position.y + 0.45, node.position.z, 0xffe57f, 8, 'sparkle');
       if (foxRoot.visible) directFoxTo(node.position.x * 0.78, node.position.z - 0.65, true);
+      if (heroRoot.visible) triggerHeroCelebrate(node.position);
     }
   } else if (action === 'RESET_CAMERA') {
     camera.position.set(0.25, 4.75, 10.65);
     controls.target.set(0.0, 0.90, -0.35);
   }
+};
+
+window.disposeGardenScene = function () {
+  try {
+    heroAvatarCtrl?.dispose();
+    heroAvatarCtrl = null;
+  } catch (_) {}
 };
 
 // ── Main 60fps Animation Loop ──────────────────────────────────────────────────
@@ -2381,51 +2611,151 @@ function animate() {
     w.mesh.material.opacity = (1.0 - cyc) * 0.68;
   });
 
-  // 1. Update 3D Skeletal Animated Fox AI & AnimationMixer
+  // 1. Update 3D Skeletal Animated Fox AI & Living 3D Hero AI via deadlock-free garden_nav.js
+  if (socialCooldown > 0) socialCooldown = Math.max(0, socialCooldown - dt);
+  const dynObstacles = getDynamicObstacles();
+
+  // Spontaneous cozy Hero <-> Fox greeting when passing close on the front promenade
+  if (
+    shouldTriggerSocialGreeting({
+      heroVisible: heroRoot.visible && Boolean(heroAvatarCtrl),
+      foxVisible: foxRoot.visible,
+      heroPos: heroRoot.position,
+      foxPos: foxRoot.position,
+      heroMode: heroAI.mode,
+      foxMode: foxAI.mode,
+      socialCooldown,
+    })
+  ) {
+    triggerHeroFoxGreeting();
+  }
+
+  const smoothTurnTo = (obj, yaw, rate) => {
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    obj.quaternion.slerp(q, Math.min(1, dt * rate));
+  };
+
   if (foxMixer) foxMixer.update(dt);
   if (foxRoot.visible) {
-    if (foxAI.mode === 'HAPPY') {
+    if (foxAI.mode === 'HAPPY' || foxAI.mode === 'SOCIAL') {
+      const isSocial = foxAI.mode === 'SOCIAL';
       foxAI.happyTimer -= dt;
-      foxAI.happyPhase += dt * 7.5;
+      foxAI.happyPhase += dt * (isSocial ? 5.8 : 7.0);
       const baseY = foxGroundHeight(foxRoot.position.x, foxRoot.position.z);
-      foxRoot.position.y = baseY + Math.abs(Math.sin(foxAI.happyPhase)) * 0.45;
-      foxRoot.rotation.y += dt * 1.4;
+      const hopH = isSocial ? 0.16 : 0.26;
+      foxRoot.position.y = baseY + Math.abs(Math.sin(foxAI.happyPhase)) * hopH;
+      const swayYaw = foxAI.happyBaseYaw + Math.sin(foxAI.happyPhase * 0.7) * (isSocial ? 0.18 : 0.26);
+      smoothTurnTo(foxRoot, swayYaw, 6.5);
       if (foxAI.happyTimer <= 0) {
         foxAI.mode = 'IDLE';
-        foxAI.timer = 3.2;
+        foxAI.timer = isSocial ? 0.45 : 3.2;
+        foxAI.faceTargetYaw = null;
         foxRoot.position.y = baseY;
       }
     } else if (foxAI.mode === 'WALK' || foxAI.mode === 'RUN') {
-      const dx = foxAI.target.x - foxRoot.position.x;
-      const dz = foxAI.target.z - foxRoot.position.z;
-      const dist = Math.hypot(dx, dz);
-      const speed = foxAI.mode === 'RUN' ? 2.15 : 1.05;
-      if (dist < 0.16) {
+      foxAI.nav.x = foxRoot.position.x;
+      foxAI.nav.z = foxRoot.position.z;
+      const finalWp = foxAI.nav.path[foxAI.nav.path.length - 1];
+      const totalRem = finalWp ? Math.hypot(finalWp.x - foxAI.nav.x, finalWp.z - foxAI.nav.z) : 0;
+      if (foxAI.mode === 'RUN' && totalRem < 1.15) {
+        foxAI.mode = 'WALK';
+        fadeFoxAction('Walk', 0.24);
+      }
+      const speed = foxAI.mode === 'RUN' ? 2.10 : 1.05;
+      const res = stepAgentMotion(foxAI.nav, dt, {
+        speed,
+        dynamicObstacles: dynObstacles,
+        otherPos: heroRoot.visible ? { x: heroRoot.position.x, z: heroRoot.position.z } : null,
+        arriveRadius: 0.22,
+      });
+      foxRoot.position.set(res.x, foxGroundHeight(res.x, res.z), res.z);
+      if (res.desiredYaw !== null) {
+        smoothTurnTo(foxRoot, res.desiredYaw, 7.2);
+      }
+      if (res.arrived || res.stalled) {
+        foxAI.nodeIdx = nearestPromenadeNode(res.x, res.z, dynObstacles);
+        foxAI.reservedNodeIdx = -1;
         foxAI.mode = 'IDLE';
-        foxAI.timer = 3.8 + Math.random() * 2.5;
+        foxAI.timer = res.stalled ? 1.8 + Math.random() * 1.2 : 3.6 + Math.random() * 2.4;
         fadeFoxAction('Survey', 0.30);
-      } else {
-        if (foxAI.mode === 'RUN' && dist < 1.2) {
-          foxAI.mode = 'WALK';
-          fadeFoxAction('Walk', 0.25);
-        }
-        const step = Math.min(dist, speed * dt);
-        const nx = foxRoot.position.x + (dx / dist) * step;
-        const nz = foxRoot.position.z + (dz / dist) * step;
-        foxRoot.position.set(nx, foxGroundHeight(nx, nz), nz);
-        // Smooth 3D quaternion slerp toward movement heading!
-        const targetYaw = Math.atan2(dx, dz);
-        const targetQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), targetYaw);
-        foxRoot.quaternion.slerp(targetQ, Math.min(1, dt * 7.5));
       }
     } else {
       foxAI.timer -= dt;
       foxRoot.position.y = foxGroundHeight(foxRoot.position.x, foxRoot.position.z);
-      if (foxAI.timer <= 0) {
-        foxAI.waypointIdx = (foxAI.waypointIdx + 1 + Math.floor(Math.random() * 2)) % foxWaypoints.length;
-        const wp = foxWaypoints[foxAI.waypointIdx];
-        directFoxTo(wp.x, wp.z, false);
+      if (foxAI.faceTargetYaw !== null) {
+        smoothTurnTo(foxRoot, foxAI.faceTargetYaw, 5.0);
       }
+      if (foxAI.timer <= 0) {
+        const otherPos = heroRoot.visible ? { x: heroRoot.position.x, z: heroRoot.position.z } : null;
+        const nextIdx = pickScenicNode(foxRoot.position, otherPos, foxAI.nodeIdx, {
+          dynamicObstacles: dynObstacles,
+          reservedNodeIdx: heroAI.reservedNodeIdx,
+          divergeFromPos: foxAI.pendingDiverge ? otherPos : null,
+        });
+        foxAI.pendingDiverge = false;
+        directFoxToPromenadeNode(nextIdx);
+      }
+    }
+  }
+
+  // 1b. Update Living 3D Hero Avatar AI & Skeletal Animation (Fault-Isolated!)
+  if (heroRoot.visible && heroAvatarCtrl) {
+    try {
+      heroAvatarCtrl.update(dt);
+      if (heroAI.mode === 'EMOTE' || heroAI.mode === 'SOCIAL') {
+        const isSocial = heroAI.mode === 'SOCIAL';
+        heroAI.emoteTimer -= dt;
+        heroRoot.position.y = foxGroundHeight(heroRoot.position.x, heroRoot.position.z);
+        if (heroAI.faceTargetYaw !== null) {
+          smoothTurnTo(heroRoot, heroAI.faceTargetYaw, 7.0);
+        }
+        if (heroAI.emoteTimer <= 0) {
+          heroAI.mode = 'IDLE';
+          heroAI.timer = isSocial ? 0.65 : 4.0 + Math.random() * 2.4;
+          heroAI.faceTargetYaw = null;
+          heroAvatarCtrl.setMode('IDLE');
+        }
+      } else if (heroAI.mode === 'WALK') {
+        heroAI.nav.x = heroRoot.position.x;
+        heroAI.nav.z = heroRoot.position.z;
+        const res = stepAgentMotion(heroAI.nav, dt, {
+          speed: 0.78,
+          dynamicObstacles: dynObstacles,
+          otherPos: foxRoot.visible ? { x: foxRoot.position.x, z: foxRoot.position.z } : null,
+          arriveRadius: 0.22,
+        });
+        heroRoot.position.set(res.x, foxGroundHeight(res.x, res.z), res.z);
+        if (res.desiredYaw !== null) {
+          smoothTurnTo(heroRoot, res.desiredYaw, 6.0);
+        }
+        if (res.arrived || res.stalled) {
+          heroAI.nodeIdx = nearestPromenadeNode(res.x, res.z, dynObstacles);
+          heroAI.reservedNodeIdx = -1;
+          heroAI.mode = 'IDLE';
+          heroAI.timer = res.stalled ? 2.0 + Math.random() * 1.4 : 4.2 + Math.random() * 2.8;
+          heroAvatarCtrl.setMode('IDLE');
+        }
+      } else {
+        heroAI.timer -= dt;
+        heroRoot.position.y = foxGroundHeight(heroRoot.position.x, heroRoot.position.z);
+        if (heroAI.faceTargetYaw !== null) {
+          smoothTurnTo(heroRoot, heroAI.faceTargetYaw, 4.8);
+        }
+        if (heroAI.timer <= 0) {
+          const otherPos = foxRoot.visible ? { x: foxRoot.position.x, z: foxRoot.position.z } : null;
+          const nextIdx = pickScenicNode(heroRoot.position, otherPos, heroAI.nodeIdx, {
+            dynamicObstacles: dynObstacles,
+            reservedNodeIdx: foxAI.reservedNodeIdx,
+            divergeFromPos: heroAI.pendingDiverge ? otherPos : null,
+          });
+          heroAI.pendingDiverge = false;
+          directHeroToPromenadeNode(nextIdx);
+        }
+      }
+    } catch (err) {
+      heroInitFailed = true;
+      heroRoot.visible = false;
+      console.error('Hero 3D update error (isolated):', err);
     }
   }
 

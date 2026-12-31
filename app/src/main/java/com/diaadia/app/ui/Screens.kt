@@ -527,6 +527,9 @@ private fun HomeScreen(
                 }
             }
             val totalCapsules = if (privacyLocked) 0 else capsules.count { it.openedAt == null }
+            val sanitizedHeroAvatarConfig = remember(heroProfile.avatarConfig, heroSheet) {
+                com.diaadia.app.logic.AvatarProgressionEvaluator.sanitize(heroProfile.avatarConfig, heroSheet)
+            }
             Garden(
                 stats = todayStats.values,
                 modifier = Modifier.padding(padding),
@@ -547,6 +550,7 @@ private fun HomeScreen(
                 onOpenMoment = { navigate(Screen.Moment) },
                 heroName = heroProfile.name,
                 heroAvatar = heroProfile.avatar,
+                heroAvatarConfig = sanitizedHeroAvatarConfig,
                 heroLevel = heroSheet.level,
                 heroClass = heroSheet.rpgClass.title,
                 pauseCount = pauses.size,

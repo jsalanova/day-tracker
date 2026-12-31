@@ -49,12 +49,14 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.diaadia.app.data.GoalType
 import com.diaadia.app.data.Habit
 import com.diaadia.app.data.Mood
+import com.diaadia.app.logic.AvatarConfig
 import com.diaadia.app.logic.Badge
 import com.diaadia.app.logic.GardenBackdrop
 import com.diaadia.app.logic.GardenBloom
@@ -92,9 +94,10 @@ internal fun Context.gardenStyle(): GardenStyle {
         season = GardenSeason.entries.firstOrNull { it.name == prefs.getString("season", null) } ?: GardenSeason.SPRING,
         companion = GardenCompanion.entries.firstOrNull { it.name == prefs.getString("companion", null) } ?: GardenCompanion.NONE,
         structure = GardenStructure.entries.firstOrNull { it.name == prefs.getString("structure", null) } ?: GardenStructure.NONE,
-        syncMoodWeather = prefs.getBoolean("syncMoodWeather", true),
+        syncMoodWeather = runCatching { prefs.getBoolean("syncMoodWeather", true) }.getOrDefault(true),
         secondaryCompanion = GardenCompanion.entries.firstOrNull { it.name == prefs.getString("secondaryCompanion", null) } ?: GardenCompanion.NONE,
         hiddenBlooms = hidden,
+        showHeroInGarden = runCatching { prefs.getBoolean("showHeroInGarden", true) }.getOrDefault(true),
     )
 }
 
@@ -110,6 +113,7 @@ internal fun Context.saveGardenStyle(style: GardenStyle): Boolean =
         .putBoolean("syncMoodWeather", style.syncMoodWeather)
         .putString("secondaryCompanion", style.secondaryCompanion.name)
         .putString("hiddenBlooms", style.hiddenBlooms.joinToString(",") { it.name })
+        .putBoolean("showHeroInGarden", style.showHeroInGarden)
         .commit()
 
 internal fun Context.observeGardenStyle() = callbackFlow {
@@ -159,6 +163,7 @@ fun Garden(
     onOpenMoment: (() -> Unit)? = null,
     heroName: String = "Aventurero",
     heroAvatar: String = "🧙",
+    heroAvatarConfig: AvatarConfig = AvatarConfig(),
     heroLevel: Int = 1,
     heroClass: String = "Aventurero",
     pauseCount: Int = 0,
@@ -293,7 +298,9 @@ fun Garden(
             todayMood = todayMood,
             vacationPaused = vacationPaused,
             allDoneToday = allDoneToday,
+            heroName = heroName,
             heroAvatar = heroAvatar,
+            heroAvatarConfig = heroAvatarConfig,
             heroLevel = heroLevel,
             audioEnabled = audioEnabled,
             onToggleAudio = ::toggleAudio,
@@ -514,7 +521,9 @@ fun Garden(
                         wateringSeq = wateringSeq,
                         habitSpecies = habitSpecies,
                         onQuickWater = quickWaterAction,
+                        heroName = heroName,
                         heroAvatar = heroAvatar,
+                        heroAvatarConfig = heroAvatarConfig,
                         heroLevel = heroLevel,
                         onOpenHero = onOpenHero,
                         onOpenZenMode = { zenMode = true },
@@ -1114,7 +1123,7 @@ private fun StageGallery(style: GardenStyle, close: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun GardenCustomizerSheet(
+internal fun GardenCustomizerSheet(
     initial: GardenStyle,
     totalPoints: Int,
     unlockedBlooms: Set<GardenBloom>,
@@ -1210,6 +1219,34 @@ private fun GardenCustomizerSheet(
                         }
                     }
                     1 -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Mostrar personaje en el Jardín 3D",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        "Tu héroe 3D pasea por la isla, celebra tus riegos y saluda al tocarlo.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = draft.showHeroInGarden,
+                                    onCheckedChange = { draft = draft.copy(showHeroInGarden = it) },
+                                    modifier = Modifier.testTag("show_hero_in_garden_switch"),
+                                )
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,

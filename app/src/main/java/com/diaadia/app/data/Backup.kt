@@ -1,6 +1,7 @@
 package com.diaadia.app.data
 
 import androidx.room.withTransaction
+import com.diaadia.app.logic.AvatarCatalog
 import com.diaadia.app.logic.GardenBackdrop
 import com.diaadia.app.logic.GardenCompanion
 import com.diaadia.app.logic.GardenDecor
@@ -9,7 +10,10 @@ import com.diaadia.app.logic.GardenStructure
 import com.diaadia.app.logic.GardenStyle
 import com.diaadia.app.logic.PlantSpecies
 import com.diaadia.app.logic.PotStyle
+import com.diaadia.app.logic.RPG_ALIGNMENTS
+import com.diaadia.app.logic.RPG_AVATARS
 import com.diaadia.app.logic.Reminder
+import com.diaadia.app.logic.RpgProfile
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -20,6 +24,7 @@ internal data class BackupAppearance(
     val hearts: Boolean,
     val gardenStyle: GardenStyle = GardenStyle(),
     val reminder: Reminder.Config? = null,
+    val rpgProfile: RpgProfile = RpgProfile(),
 )
 
 internal suspend fun AppDatabase.encryptedBackup(appearance: BackupAppearance, password: CharArray): ByteArray {
@@ -156,11 +161,30 @@ private const val HABITS_PRO_FORMAT = -11
 private const val TIMING_FORMAT = -12
 private const val DOMAIN_PRO_FORMAT = -13
 private const val RPG_FORMAT = -14
-private const val TEMPLATE_PRO_FORMAT = -15
+internal const val TEMPLATE_PRO_FORMAT = -15
+internal const val AVATAR_3D_FORMAT = -16
+private val KNOWN_FORMATS = setOf(
+    AVATAR_3D_FORMAT,
+    TEMPLATE_PRO_FORMAT,
+    RPG_FORMAT,
+    DOMAIN_PRO_FORMAT,
+    TIMING_FORMAT,
+    HABITS_PRO_FORMAT,
+    GARDEN_WORLD_FORMAT,
+    GARDEN_EXT_FORMAT,
+    ORDER_FORMAT,
+    SETTINGS_FORMAT,
+    CAPSULE_FORMAT,
+    REMINDERS_FORMAT,
+    CONTEXT_FORMAT,
+    PLANS_FORMAT,
+    GROUPS_FORMAT,
+)
+
 private fun tables(format: Int) = buildList {
     add(Table("Habit", "id,name,emoji,color,dailyGoal,goalType,createdAt,archived,unit,limits,reason" +
         when (format) {
-            TEMPLATE_PRO_FORMAT, RPG_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans,rpgAttribute"
+            AVATAR_3D_FORMAT, TEMPLATE_PRO_FORMAT, RPG_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans,rpgAttribute"
             DOMAIN_PRO_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans"
             TIMING_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes"
             HABITS_PRO_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes"
@@ -171,17 +195,17 @@ private fun tables(format: Int) = buildList {
             else -> ""
         }))
     add(Table("Entry", "habitId,day,count" + when (format) {
-        TEMPLATE_PRO_FORMAT, RPG_FORMAT, DOMAIN_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes,durationSeconds,workoutName,workoutLogs"
+        AVATAR_3D_FORMAT, TEMPLATE_PRO_FORMAT, RPG_FORMAT, DOMAIN_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes,durationSeconds,workoutName,workoutLogs"
         TIMING_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes"
         HABITS_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks"
         GARDEN_WORLD_FORMAT, GARDEN_EXT_FORMAT, ORDER_FORMAT, SETTINGS_FORMAT, CAPSULE_FORMAT, REMINDERS_FORMAT, CONTEXT_FORMAT -> ",tags"
         else -> ""
     }))
-    add(Table("Template", "id,name,emoji,color,dailyGoal,goalType,unit" + if (format == TEMPLATE_PRO_FORMAT) ",extraConfig" else ""))
+    add(Table("Template", "id,name,emoji,color,dailyGoal,goalType,unit" + if (format == AVATAR_3D_FORMAT || format == TEMPLATE_PRO_FORMAT) ",extraConfig" else ""))
     add(Table("JournalEntry", "day,mood,note"))
     add(Table("Vacation", "start,end"))
     add(Table("PauseSession", "id,day,beforeMood,afterMood"))
-    if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT || format == CAPSULE_FORMAT) {
+    if (format < 0 && format <= CAPSULE_FORMAT) {
         add(Table("TimeCapsule", "id,title,message,createdAt,triggerType,targetValue,openedAt"))
     }
 }
@@ -203,15 +227,96 @@ private fun DataInputStream.field(): String? {
     return ByteArray(size).also { readFully(it) }.decodeToString(throwOnInvalidSequence = true)
 }
 
+internal fun writeAvatar3DBlock(
+    output: DataOutputStream,
+    showHeroInGarden: Boolean,
+    profile: RpgProfile,
+) {
+    val safeName = profile.name.filterNot { it.isISOControl() }.trim().ifBlank { "Aventurero" }.take(28)
+    val safeAvatar = profile.avatar.takeIf { it in RPG_AVATARS } ?: "🧙"
+    val safeAlignment = profile.alignment.takeIf { it in RPG_ALIGNMENTS } ?: "Constante Bueno"
+    val safeConfig = AvatarCatalog.normalize(profile.avatarConfig)
+    val safeSeen = profile.seenUnlockIds.filter { it in AvatarCatalog.equipmentById }.sorted()
+
+    output.writeBoolean(showHeroInGarden)
+    output.field(safeName)
+    output.field(safeAvatar)
+    output.field(safeAlignment)
+    output.field(safeConfig.race.id)
+    output.field(safeConfig.gender.id)
+    output.field(safeConfig.baseAppearance.skinToneId)
+    output.field(safeConfig.baseAppearance.hairStyleId)
+    output.field(safeConfig.baseAppearance.hairColorId)
+    output.field(safeConfig.baseAppearance.eyeColorId)
+    output.field(safeConfig.baseAppearance.facialHairId)
+    output.field(safeConfig.baseAppearance.baseOutfitStyleId)
+    output.field(safeConfig.baseAppearance.baseOutfitColorId)
+    output.field(safeConfig.baseAppearance.accentColorId)
+    output.field(safeConfig.scene.groundStyleId)
+    output.field(safeConfig.scene.backdropStyleId)
+    output.field(safeConfig.equipment.headId)
+    output.field(safeConfig.equipment.outfitId)
+    output.field(safeConfig.equipment.backId)
+    output.field(safeConfig.equipment.handId)
+    output.writeInt(safeSeen.size)
+    safeSeen.forEach { output.field(it) }
+}
+
+internal fun readAvatar3DBlock(input: DataInputStream): Pair<Boolean, RpgProfile> {
+    val showHeroFlag = input.readUnsignedByte()
+    require(showHeroFlag in 0..1)
+    val name = requireNotNull(input.field())
+    require(name.isNotBlank() && name.length <= 28 && name == name.trim() && name.none { it.isISOControl() })
+    val avatar = requireNotNull(input.field())
+    require(avatar in RPG_AVATARS)
+    val alignment = requireNotNull(input.field())
+    require(alignment in RPG_ALIGNMENTS)
+
+    val avatarConfig = AvatarCatalog.validateStrict(
+        raceId = input.field(),
+        genderId = input.field(),
+        skinToneId = input.field(),
+        hairStyleId = input.field(),
+        hairColorId = input.field(),
+        eyeColorId = input.field(),
+        facialHairId = input.field(),
+        baseOutfitStyleId = input.field(),
+        baseOutfitColorId = input.field(),
+        accentColorId = input.field(),
+        groundStyleId = input.field(),
+        backdropStyleId = input.field(),
+        headId = input.field(),
+        outfitId = input.field(),
+        backId = input.field(),
+        handId = input.field(),
+    )
+
+    val seenCount = input.readInt()
+    require(seenCount in 0..AvatarCatalog.equipmentItems.size)
+    val seenUnlockIds = linkedSetOf<String>()
+    repeat(seenCount) {
+        val id = requireNotNull(input.field())
+        require(id in AvatarCatalog.equipmentById && seenUnlockIds.add(id))
+    }
+
+    return (showHeroFlag == 1) to RpgProfile(
+        name = name,
+        avatar = avatar,
+        alignment = alignment,
+        avatarConfig = avatarConfig,
+        seenUnlockIds = seenUnlockIds,
+    )
+}
+
 internal suspend fun AppDatabase.backup(appearance: BackupAppearance): ByteArray {
     val bytes = ByteArrayOutputStream()
     val output = DataOutputStream(bytes)
-    output.writeInt(TEMPLATE_PRO_FORMAT)
+    output.writeInt(AVATAR_3D_FORMAT)
     output.field(appearance.palette)
     output.writeBoolean(appearance.hearts)
     withTransaction {
         val sql = openHelper.writableDatabase
-        for (table in tables(TEMPLATE_PRO_FORMAT)) {
+        for (table in tables(AVATAR_3D_FORMAT)) {
             sql.query(table.select).use { cursor ->
                 output.writeInt(cursor.count)
                 while (cursor.moveToNext()) {
@@ -237,6 +342,7 @@ internal suspend fun AppDatabase.backup(appearance: BackupAppearance): ByteArray
         output.writeInt(reminder.times.size)
         reminder.times.forEach { output.field(it.toString()) }
     }
+    writeAvatar3DBlock(output, appearance.gardenStyle.showHeroInGarden, appearance.rpgProfile)
     return bytes.toByteArray()
 }
 
@@ -245,9 +351,7 @@ internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalett
     // Older backups start directly with the non-negative length of the palette key.
     input.mark(4)
     val format = input.readInt()
-    if (format >= 0) input.reset() else require(
-        format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT || format == CAPSULE_FORMAT || format == REMINDERS_FORMAT || format == CONTEXT_FORMAT || format == PLANS_FORMAT || format == GROUPS_FORMAT
-    )
+    if (format >= 0) input.reset() else require(format in KNOWN_FORMATS)
     val tables = tables(format)
     val palette = requireNotNull(input.field())
     require(palette in allowedPalettes)
@@ -255,9 +359,10 @@ internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalett
     require(hearts in 0..1)
     var gardenStyle = GardenStyle()
     var reminder: Reminder.Config? = null
+    var rpgProfile = RpgProfile()
     withTransaction {
         val sql = openHelper.writableDatabase
-        for (table in tables(TEMPLATE_PRO_FORMAT).asReversed()) sql.execSQL("DELETE FROM `${table.name}`")
+        for (table in tables(AVATAR_3D_FORMAT).asReversed()) sql.execSQL("DELETE FROM `${table.name}`")
         for (table in tables) {
             val count = input.readInt()
             require(count in 0..input.available() / (4 * table.fields.size))
@@ -274,20 +379,19 @@ internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalett
                 }
             }
         }
-        if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT || format == ORDER_FORMAT || format == SETTINGS_FORMAT) {
+        if (format < 0 && format <= SETTINGS_FORMAT) {
             val species = PlantSpecies.valueOf(requireNotNull(input.field()))
             val pot = PotStyle.valueOf(requireNotNull(input.field()))
             val decor = GardenDecor.valueOf(requireNotNull(input.field()))
             val backdrop = GardenBackdrop.valueOf(requireNotNull(input.field()))
-            val season = if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT) GardenSeason.valueOf(requireNotNull(input.field())) else GardenSeason.SPRING
-            val companion = if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT || format == GARDEN_EXT_FORMAT) GardenCompanion.valueOf(requireNotNull(input.field())) else GardenCompanion.NONE
-            val structure = if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT) GardenStructure.valueOf(requireNotNull(input.field())) else GardenStructure.NONE
-            val syncMoodWeather = if (format == TEMPLATE_PRO_FORMAT || format == RPG_FORMAT || format == DOMAIN_PRO_FORMAT || format == TIMING_FORMAT || format == HABITS_PRO_FORMAT || format == GARDEN_WORLD_FORMAT) {
+            val season = if (format <= GARDEN_EXT_FORMAT) GardenSeason.valueOf(requireNotNull(input.field())) else GardenSeason.SPRING
+            val companion = if (format <= GARDEN_EXT_FORMAT) GardenCompanion.valueOf(requireNotNull(input.field())) else GardenCompanion.NONE
+            val structure = if (format <= GARDEN_WORLD_FORMAT) GardenStructure.valueOf(requireNotNull(input.field())) else GardenStructure.NONE
+            val syncMoodWeather = if (format <= GARDEN_WORLD_FORMAT) {
                 val flag = input.readUnsignedByte()
                 require(flag in 0..1)
                 flag == 1
             } else true
-            gardenStyle = GardenStyle(species, pot, decor, backdrop, season, companion, structure, syncMoodWeather)
             val hasReminder = input.readUnsignedByte()
             require(hasReminder in 0..1)
             if (hasReminder == 1) {
@@ -301,8 +405,25 @@ internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalett
                 }
                 reminder = Reminder.Config(enabled == 1, times)
             }
+            var showHeroInGarden = true
+            if (format <= AVATAR_3D_FORMAT) {
+                val (restoredShowHero, restoredProfile) = readAvatar3DBlock(input)
+                showHeroInGarden = restoredShowHero
+                rpgProfile = restoredProfile
+            }
+            gardenStyle = GardenStyle(
+                species = species,
+                pot = pot,
+                decor = decor,
+                backdrop = backdrop,
+                season = season,
+                companion = companion,
+                structure = structure,
+                syncMoodWeather = syncMoodWeather,
+                showHeroInGarden = showHeroInGarden,
+            )
         }
         require(input.read() == -1)
     }
-    return BackupAppearance(palette, hearts == 1, gardenStyle, reminder)
+    return BackupAppearance(palette, hearts == 1, gardenStyle, reminder, rpgProfile)
 }

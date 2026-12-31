@@ -2,6 +2,7 @@ package com.diaadia.app.logic
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import com.diaadia.app.data.GoalType
 import com.diaadia.app.data.Habit
 import com.diaadia.app.data.JournalEntry
@@ -14,11 +15,59 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 
+private const val TAG_RPG_PROFILE = "RpgProfile"
+
 data class RpgProfile(
     val name: String = "Aventurero",
     val avatar: String = "🧙",
     val alignment: String = "Constante Bueno",
+    val avatarConfig: AvatarConfig = AvatarConfig(),
+    val seenUnlockIds: Set<String> = emptySet(),
+) {
+    fun withAvatarConfig(nextConfig: AvatarConfig): RpgProfile =
+        copy(avatarConfig = AvatarCatalog.normalize(nextConfig))
+
+    fun withSeenUnlockIds(ids: Set<String>): RpgProfile =
+        copy(seenUnlockIds = ids.filterTo(linkedSetOf()) { it in AvatarCatalog.equipmentById })
+
+    fun withIdentity(name: String, avatar: String, alignment: String): RpgProfile =
+        copy(
+            name = name.trim().ifBlank { "Aventurero" }.take(28),
+            avatar = avatar.ifBlank { "🧙" },
+            alignment = alignment.ifBlank { "Constante Bueno" },
+        )
+}
+
+data class RpgProfileDecodeResult(
+    val profile: RpgProfile,
+    val discardedKeys: List<String>,
 )
+
+fun decodeRpgProfile(getString: (String) -> String?): RpgProfileDecodeResult {
+    val avatarResult = AvatarCatalog.decodePreferences(getString)
+    val seenUnlocks = AvatarCatalog.decodeSeenUnlocks(getString(AvatarCatalog.PREF_SEEN_UNLOCKS))
+    val profile = RpgProfile(
+        avatarConfig = avatarResult.config,
+        seenUnlockIds = seenUnlocks,
+    ).withIdentity(
+        name = getString("name").orEmpty(),
+        avatar = getString("avatar").orEmpty(),
+        alignment = getString("alignment").orEmpty(),
+    )
+    return RpgProfileDecodeResult(profile = profile, discardedKeys = avatarResult.discardedKeys)
+}
+
+fun encodeRpgProfile(profile: RpgProfile): Map<String, String?> {
+    val clean = profile.withIdentity(profile.name, profile.avatar, profile.alignment)
+    val encoded = linkedMapOf<String, String?>(
+        "name" to clean.name,
+        "avatar" to clean.avatar,
+        "alignment" to clean.alignment,
+    )
+    encoded.putAll(AvatarCatalog.encodePreferences(clean.avatarConfig))
+    encoded[AvatarCatalog.PREF_SEEN_UNLOCKS] = AvatarCatalog.encodeSeenUnlocks(clean.seenUnlockIds)
+    return encoded
+}
 
 val RPG_AVATARS = listOf("🧙", "⚔️", "🏹", "🛡️", "🧝", "🐉", "🦊", "🦉", "👑", "🌿", "🔥", "✨")
 
@@ -35,19 +84,37 @@ private fun Context.rpgPrefs() = getSharedPreferences("rpg_profile", Context.MOD
 
 fun Context.rpgProfile(): RpgProfile {
     val p = rpgPrefs()
-    return RpgProfile(
-        name = p.getString("name", null)?.takeIf { it.isNotBlank() } ?: "Aventurero",
-        avatar = p.getString("avatar", null)?.takeIf { it.isNotBlank() } ?: "🧙",
-        alignment = p.getString("alignment", null)?.takeIf { it.isNotBlank() } ?: "Constante Bueno",
-    )
+    val typeCorruptKeys = mutableListOf<String>()
+    val decoded = decodeRpgProfile { key ->
+        try {
+            p.getString(key, null)
+        } catch (_: ClassCastException) {
+            typeCorruptKeys.add(key)
+            null
+        }
+    }
+    val allDiscarded = decoded.discardedKeys + typeCorruptKeys
+    if (allDiscarded.isNotEmpty()) {
+        Log.w(TAG_RPG_PROFILE, "Discarded invalid avatar preference keys: ${allDiscarded.joinToString(",")}")
+    }
+    return decoded.profile
 }
 
-fun Context.saveRpgProfile(profile: RpgProfile) {
-    rpgPrefs().edit()
-        .putString("name", profile.name.trim().ifBlank { "Aventurero" }.take(28))
-        .putString("avatar", profile.avatar.ifBlank { "🧙" })
-        .putString("alignment", profile.alignment.ifBlank { "Constante Bueno" })
-        .apply()
+fun Context.saveRpgProfile(profile: RpgProfile, commit: Boolean = false): Boolean {
+    val editor = rpgPrefs().edit()
+    for ((key, value) in encodeRpgProfile(profile)) {
+        if (value == null) {
+            editor.remove(key)
+        } else {
+            editor.putString(key, value)
+        }
+    }
+    return if (commit) {
+        editor.commit()
+    } else {
+        editor.apply()
+        true
+    }
 }
 
 fun Context.observeRpgProfile() = callbackFlow {

@@ -52,6 +52,68 @@ export function createGhibliToonRamp() {
   return tex;
 }
 
+const sharedInkOutlineMats = new Map();
+
+export function getSharedInkMaterial(inkColor = 0x4a3d32) {
+  if (!sharedInkOutlineMats.has(inkColor)) {
+    const mat = new THREE.MeshBasicMaterial({ color: inkColor, side: THREE.BackSide });
+    mat.userData.sharedMaterial = true;
+    sharedInkOutlineMats.set(inkColor, mat);
+  }
+  return sharedInkOutlineMats.get(inkColor);
+}
+
+export function addGhibliOutline(mesh, thickness = 1.045, inkColor = 0x4a3d32) {
+  const hull = new THREE.Mesh(mesh.geometry, getSharedInkMaterial(inkColor));
+  hull.scale.setScalar(thickness);
+  hull.renderOrder = -1;
+  hull.userData.isGhibliOutline = true;
+  hull.userData.sharedGeometry = true;
+  mesh.add(hull);
+  return mesh;
+}
+
+export function disposeObjectTree(root, extraMaterials = null) {
+  if (!root && !extraMaterials) return;
+  const geometries = new Set();
+  const materials = new Set();
+  const textures = new Set();
+
+  if (root) {
+    root.traverse((obj) => {
+      if (obj.geometry && !obj.userData?.sharedGeometry && !(obj.userData?.isGhibliOutline && !obj.userData?.ownsGeometry)) {
+        geometries.add(obj.geometry);
+      }
+      if (obj.material) {
+        const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of list) {
+          if (mat && !mat.userData?.sharedMaterial) {
+            materials.add(mat);
+          }
+        }
+      }
+    });
+  }
+
+  if (extraMaterials) {
+    for (const mat of extraMaterials) {
+      if (mat && !mat.userData?.sharedMaterial) {
+        materials.add(mat);
+      }
+    }
+  }
+
+  for (const mat of materials) {
+    if (mat.map && !mat.map.userData?.sharedTexture) {
+      textures.add(mat.map);
+    }
+  }
+
+  for (const geom of geometries) geom.dispose();
+  for (const tex of textures) tex.dispose();
+  for (const mat of materials) mat.dispose();
+}
+
 // ── Ultra-Subtle Cold-Press Watercolor Paper Grain Overlay ─────────────────────
 export function createWatercolorPaperDataUrl() {
   const size = 256;

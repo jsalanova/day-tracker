@@ -115,6 +115,7 @@ data class GardenStyle(
     val syncMoodWeather: Boolean = true,
     val secondaryCompanion: GardenCompanion = GardenCompanion.NONE,
     val hiddenBlooms: Set<GardenBloom> = emptySet(),
+    val showHeroInGarden: Boolean = true,
 ) {
     fun visibleBlooms(unlocked: Set<GardenBloom>): Set<GardenBloom> = unlocked - hiddenBlooms
 

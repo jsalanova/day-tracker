@@ -30,6 +30,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.diaadia.app.data.RpgAttribute
 import com.diaadia.app.logic.AttributeSheet
+import com.diaadia.app.logic.AvatarCatalog
+import com.diaadia.app.logic.AvatarConfig
+import com.diaadia.app.logic.AvatarEquipmentItem
+import com.diaadia.app.logic.AvatarProgressionEvaluator
 import com.diaadia.app.logic.CharacterSheet
 import com.diaadia.app.logic.RPG_ALIGNMENTS
 import com.diaadia.app.logic.RPG_AVATARS
@@ -64,7 +68,6 @@ internal fun CharacterSheetScreen(
     val capsules by vm.capsules.collectAsState()
     val profile by remember { context.observeRpgProfile() }.collectAsState(remember { context.rpgProfile() })
 
-    var selectedAttr by remember { mutableStateOf<RpgAttribute?>(null) }
     var editingProfile by remember { mutableStateOf(false) }
 
     val sheet = remember(habits, archivedHabits, entries, vacations, journal, pauses, capsules, today) {
@@ -94,6 +97,102 @@ internal fun CharacterSheetScreen(
         )
     }
 
+    CharacterSheetContent(
+        profile = profile,
+        sheet = sheet,
+        onBack = onBack,
+        onEditProfile = { editingProfile = true },
+        onSaveAvatarConfig = { nextConfig ->
+            val sanitized = AvatarProgressionEvaluator.sanitize(nextConfig, sheet)
+            context.saveRpgProfile(profile.withAvatarConfig(sanitized))
+        },
+        onMarkUnlocksSeen = { unlockedIds ->
+            val mergedSeen = profile.seenUnlockIds + unlockedIds
+            if (mergedSeen != profile.seenUnlockIds) {
+                context.saveRpgProfile(profile.withSeenUnlockIds(mergedSeen))
+            }
+        },
+        onCreateHabit = onCreateHabit,
+        onOpenHabit = onOpenHabit,
+    )
+}
+
+internal data class AvatarViewerSlotParams(
+    val config: AvatarConfig,
+    val fallbackAvatar: String,
+    val heroLevel: Int,
+    val stickyFallback: AvatarViewerState.Fallback?,
+    val onFallback: (AvatarViewerState.Fallback) -> Unit,
+    val onEditFallback: () -> Unit,
+    val modifier: Modifier = Modifier,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CharacterSheetContent(
+    profile: RpgProfile,
+    sheet: CharacterSheet,
+    onBack: () -> Unit,
+    onEditProfile: () -> Unit,
+    onCreateHabit: () -> Unit,
+    onOpenHabit: (Long) -> Unit,
+    onSaveAvatarConfig: (AvatarConfig) -> Unit = {},
+    onMarkUnlocksSeen: (Set<String>) -> Unit = {},
+    avatarViewerSlot: (@Composable (AvatarViewerSlotParams) -> Unit)? = null,
+) {
+    var selectedAttr by remember { mutableStateOf<RpgAttribute?>(null) }
+    var stickyFallback by remember { mutableStateOf<AvatarViewerState.Fallback?>(null) }
+    val unlockedItemIds = remember(sheet) { AvatarProgressionEvaluator.unlockedItemIds(sheet) }
+    val newUnlockIds = remember(sheet, profile.seenUnlockIds) {
+        AvatarProgressionEvaluator.newUnlockIds(sheet, profile.seenUnlockIds)
+    }
+    val savedAvatarConfig = remember(profile.avatarConfig, sheet) {
+        AvatarProgressionEvaluator.sanitize(profile.avatarConfig, sheet)
+    }
+    var wardrobeOpen by remember { mutableStateOf(false) }
+    var draftAvatarConfig by remember { mutableStateOf(savedAvatarConfig) }
+    var previewEquipmentItem by remember { mutableStateOf<AvatarEquipmentItem?>(null) }
+    var sessionNewUnlockIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val activeAvatarConfig = if (wardrobeOpen) {
+        AvatarProgressionEvaluator.applyPreviewOverride(draftAvatarConfig, previewEquipmentItem)
+    } else {
+        savedAvatarConfig
+    }
+    val currentSlot by rememberUpdatedState(avatarViewerSlot)
+
+    // Preserve the exact same Avatar3DViewer & WebView instance across Wardrobe open/close transitions
+    val sharedAvatarViewer = remember {
+        movableContentOf<AvatarViewerSlotParams> { params ->
+            val slot = currentSlot
+            if (slot != null) {
+                slot(params)
+            } else {
+                Avatar3DViewer(
+                    config = params.config,
+                    fallbackAvatar = params.fallbackAvatar,
+                    heroLevel = params.heroLevel,
+                    overrideState = params.stickyFallback,
+                    onEditFallback = params.onEditFallback,
+                    onFallback = params.onFallback,
+                    modifier = params.modifier,
+                )
+            }
+        }
+    }
+
+    val viewerParams = AvatarViewerSlotParams(
+        config = activeAvatarConfig,
+        fallbackAvatar = profile.avatar,
+        heroLevel = sheet.level,
+        stickyFallback = stickyFallback,
+        onFallback = { fallback ->
+            if (stickyFallback == null) {
+                stickyFallback = fallback
+            }
+        },
+        onEditFallback = onEditProfile,
+    )
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -104,7 +203,7 @@ internal fun CharacterSheetScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { editingProfile = true }) {
+                    IconButton(onClick = onEditProfile) {
                         Icon(Icons.Default.Edit, contentDescription = "Personalizar personaje")
                     }
                 },
@@ -112,92 +211,149 @@ internal fun CharacterSheetScreen(
         },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(
-                Modifier.widthIn(max = 680.dp).fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                // 1. Hero Identity & XP Card
-                item {
+            if (wardrobeOpen) {
+                // Pinned compact 3D viewer above independently scrollable Wardrobe so live preview + controls fit comfortably
+                Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
                     HeroHeaderCard(
                         profile = profile,
+                        avatarConfig = activeAvatarConfig,
                         sheet = sheet,
-                        onEdit = { editingProfile = true },
+                        wardrobeOpen = true,
+                        newUnlocksCount = 0,
+                        onOpenWardrobe = {},
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        avatarViewer = { sharedAvatarViewer(viewerParams.copy(modifier = Modifier.height(192.dp))) },
+                    )
+                    AvatarWardrobeControls(
+                        draft = draftAvatarConfig,
+                        unlockedItemIds = unlockedItemIds,
+                        newUnlockIds = sessionNewUnlockIds,
+                        previewItem = previewEquipmentItem,
+                        onDraftChange = { draftAvatarConfig = it },
+                        onPreviewItemChange = { previewEquipmentItem = it },
+                        onCancel = {
+                            previewEquipmentItem = null
+                            wardrobeOpen = false
+                        },
+                        onSave = {
+                            val sanitized = AvatarProgressionEvaluator.sanitize(draftAvatarConfig, sheet)
+                            previewEquipmentItem = null
+                            onSaveAvatarConfig(sanitized)
+                            wardrobeOpen = false
+                        },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 }
+            } else {
+                LazyColumn(
+                    Modifier.widthIn(max = 680.dp).fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // 1. Hero Identity, 3D Avatar Viewer & XP Card
+                    item {
+                        HeroHeaderCard(
+                            profile = profile,
+                            avatarConfig = activeAvatarConfig,
+                            sheet = sheet,
+                            wardrobeOpen = false,
+                            newUnlocksCount = newUnlockIds.size,
+                            onOpenWardrobe = {
+                                draftAvatarConfig = savedAvatarConfig
+                                previewEquipmentItem = null
+                                sessionNewUnlockIds = newUnlockIds
+                                if (newUnlockIds.isNotEmpty()) {
+                                    onMarkUnlocksSeen(unlockedItemIds)
+                                }
+                                wardrobeOpen = true
+                            },
+                            avatarViewer = { sharedAvatarViewer(viewerParams) },
+                        )
+                    }
 
-                // 2. Hexagonal Radar Chart
-                item {
-                    AttributeRadarCard(sheet = sheet)
-                }
+                    // 2. Hexagonal Radar Chart
+                    item {
+                        AttributeRadarCard(sheet = sheet)
+                    }
 
-                // 3. Classic D&D 6 Ability Score Cards (2x3)
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "🎲 Atributos D&D",
-                                Modifier.weight(1f),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                "Toca uno para ver hábitos",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        sheet.orderedAttributes.chunked(2).forEach { pair ->
-                            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                pair.forEach { attrSheet ->
-                                    AbilityScoreCard(
-                                        data = attrSheet,
-                                        selected = selectedAttr == attrSheet.attribute,
-                                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                                        onClick = {
-                                            selectedAttr = if (selectedAttr == attrSheet.attribute) null else attrSheet.attribute
-                                        },
-                                    )
+                    // 3. Classic D&D 6 Ability Score Cards (2x3)
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "🎲 Atributos D&D",
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "Toca uno para ver hábitos",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            sheet.orderedAttributes.chunked(2).forEach { pair ->
+                                Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    pair.forEach { attrSheet ->
+                                        AbilityScoreCard(
+                                            data = attrSheet,
+                                            selected = selectedAttr == attrSheet.attribute,
+                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                            onClick = {
+                                                selectedAttr = if (selectedAttr == attrSheet.attribute) null else attrSheet.attribute
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                // 3b. Selected Attribute Drill-down
-                val activeDetail = selectedAttr?.let { sheet.attributes[it] }
-                if (activeDetail != null) {
-                    item {
-                        AttributeDetailCard(
-                            data = activeDetail,
-                            onOpenHabit = onOpenHabit,
-                            onCreateHabit = onCreateHabit,
-                        )
+                    // 3b. Selected Attribute Drill-down
+                    val activeDetail = selectedAttr?.let { sheet.attributes[it] }
+                    if (activeDetail != null) {
+                        item {
+                            AttributeDetailCard(
+                                data = activeDetail,
+                                onOpenHabit = onOpenHabit,
+                                onCreateHabit = onCreateHabit,
+                            )
+                        }
                     }
-                }
 
-                // 4. Quests & Challenges
-                item {
-                    QuestsCard(quests = sheet.quests, onCreateHabit = onCreateHabit)
-                }
+                    // 4. Quests & Challenges
+                    item {
+                        QuestsCard(quests = sheet.quests, onCreateHabit = onCreateHabit)
+                    }
 
-                // 5. Transparent XP Breakdown
-                item {
-                    XpBreakdownCard(sheet = sheet)
-                }
+                    // 5. Transparent XP Breakdown
+                    item {
+                        XpBreakdownCard(sheet = sheet)
+                    }
 
-                item { Spacer(Modifier.height(12.dp)) }
+                    item { Spacer(Modifier.height(12.dp)) }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun HeroHeaderCard(profile: RpgProfile, sheet: CharacterSheet, onEdit: () -> Unit) {
+private fun HeroHeaderCard(
+    profile: RpgProfile,
+    avatarConfig: AvatarConfig,
+    sheet: CharacterSheet,
+    wardrobeOpen: Boolean,
+    newUnlocksCount: Int,
+    onOpenWardrobe: () -> Unit,
+    modifier: Modifier = Modifier,
+    avatarViewer: @Composable () -> Unit,
+) {
     val primary = MaterialTheme.colorScheme.primary
     val container = MaterialTheme.colorScheme.primaryContainer
+
     Card(
-        Modifier.fillMaxWidth(),
+        modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
@@ -209,105 +365,125 @@ private fun HeroHeaderCard(profile: RpgProfile, sheet: CharacterSheet, onEdit: (
                         listOf(container.copy(alpha = 0.55f), Color.Transparent),
                     ),
                 )
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(if (wardrobeOpen) 10.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (wardrobeOpen) 6.dp else 12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(contentAlignment = Alignment.BottomEnd) {
-                    Box(
-                        Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(primary.copy(alpha = 0.16f))
-                            .border(2.dp, primary, CircleShape)
-                            .clickable(onClick = onEdit),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(profile.avatar, fontSize = 30.sp)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ) {
+            avatarViewer()
+
+            if (wardrobeOpen) {
+                Text(
+                    "${profile.name} · ${avatarConfig.race.label}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            "Nvl ${sheet.level}",
-                            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            style = MaterialTheme.typography.labelSmall,
+                            profile.name,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${sheet.rpgClass.emoji} ${sheet.rpgClass.title}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "${avatarConfig.race.label} · ${profile.alignment}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (newUnlocksCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                            ) {
+                                val badgeText = if (newUnlocksCount == 1) "✨ 1 nuevo equipo" else "✨ $newUnlocksCount nuevos equipos"
+                                Text(
+                                    badgeText,
+                                    Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                )
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenWardrobe,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text("Personalizar aspecto", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        profile.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "${sheet.rpgClass.emoji} ${sheet.rpgClass.title}",
-                        style = MaterialTheme.typography.titleSmall,
+            }
+
+            if (!wardrobeOpen) {
+                Text(
+                    sheet.rpgClass.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                // XP Bar
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "✨ ${sheet.totalXp} XP",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "Faltan ${sheet.xpToNextLevel} XP para Nvl ${sheet.level + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { sheet.levelProgress },
+                        modifier = Modifier.fillMaxWidth().height(9.dp).clip(CircleShape),
                         color = primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        profile.alignment,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     )
                 }
-            }
 
-            Text(
-                sheet.rpgClass.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            // XP Bar
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "✨ ${sheet.totalXp} XP",
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
+                // Classic D&D stat pills
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HeroStatPill(
+                        label = "Competencia",
+                        value = "+${sheet.proficiencyBonus}",
+                        modifier = Modifier.weight(1f),
                     )
-                    Text(
-                        "Faltan ${sheet.xpToNextLevel} XP para Nvl ${sheet.level + 1}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    val bestAttr = sheet.orderedAttributes.maxByOrNull { it.xp }
+                    HeroStatPill(
+                        label = "Atributo fuerte",
+                        value = bestAttr?.let { "${it.attribute.emoji} ${it.attribute.shortLabel}" } ?: "—",
+                        modifier = Modifier.weight(1f),
+                    )
+                    val completedQuests = sheet.quests.count { it.completed }
+                    HeroStatPill(
+                        label = "Misiones",
+                        value = "$completedQuests/${sheet.quests.size}",
+                        modifier = Modifier.weight(1f),
                     )
                 }
-                LinearProgressIndicator(
-                    progress = { sheet.levelProgress },
-                    modifier = Modifier.fillMaxWidth().height(9.dp).clip(CircleShape),
-                    color = primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                )
-            }
-
-            // Classic D&D stat pills
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HeroStatPill(
-                    label = "Competencia",
-                    value = "+${sheet.proficiencyBonus}",
-                    modifier = Modifier.weight(1f),
-                )
-                val bestAttr = sheet.orderedAttributes.maxByOrNull { it.xp }
-                HeroStatPill(
-                    label = "Atributo fuerte",
-                    value = bestAttr?.let { "${it.attribute.emoji} ${it.attribute.shortLabel}" } ?: "—",
-                    modifier = Modifier.weight(1f),
-                )
-                val completedQuests = sheet.quests.count { it.completed }
-                HeroStatPill(
-                    label = "Misiones",
-                    value = "$completedQuests/${sheet.quests.size}",
-                    modifier = Modifier.weight(1f),
-                )
             }
         }
     }
@@ -709,7 +885,7 @@ private fun XpSourceRow(label: String, xp: Int) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EditHeroProfileDialog(
+internal fun EditHeroProfileDialog(
     current: RpgProfile,
     onDismiss: () -> Unit,
     onSave: (RpgProfile) -> Unit,
@@ -765,7 +941,7 @@ private fun EditHeroProfileDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(RpgProfile(name, avatar, alignment)) }) {
+            Button(onClick = { onSave(current.withIdentity(name, avatar, alignment)) }) {
                 Text("Guardar")
             }
         },
