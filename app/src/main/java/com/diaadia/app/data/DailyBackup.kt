@@ -13,6 +13,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.diaadia.app.logic.Reminder
+import com.diaadia.app.logic.financeSettings
 import com.diaadia.app.logic.rpgProfile
 import com.diaadia.app.ui.appearance
 import com.diaadia.app.ui.gardenStyle
@@ -124,6 +125,7 @@ internal class DailyBackup(context: Context) {
                             app.gardenStyle(),
                             Reminder.config(app),
                             app.rpgProfile(),
+                            app.financeSettings().currency.code,
                         ),
                         password,
                     )

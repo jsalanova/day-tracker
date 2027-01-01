@@ -32,6 +32,7 @@ internal fun HomeActions(
     onBadges: () -> Unit,
     onCapsules: () -> Unit,
     onMoment: () -> Unit,
+    onFinance: (() -> Unit)? = null,
     onEveningCheckIn: (() -> Unit)? = null,
 ) {
     val palette = MaterialTheme.colorScheme
@@ -76,6 +77,9 @@ internal fun HomeActions(
             ActionPill(capsulesLabel, highlighted = true, onClick = onCapsules)
         }
         ActionPill("Necesito un momento", highlighted = false, onClick = onMoment)
+        if (onFinance != null) {
+            ActionPill("💶 Finanzas", highlighted = false, onClick = onFinance)
+        }
         if (onEveningCheckIn != null) {
             ActionPill(checkInLabel, highlighted = isEvening && pendingCount > 0, onClick = onEveningCheckIn)
         }

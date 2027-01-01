@@ -4,13 +4,17 @@ import android.app.Application
 import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.diaadia.app.data.Habit
 import com.diaadia.app.data.EntryChange
+import com.diaadia.app.data.FinanceAccount
+import com.diaadia.app.data.FinanceRecurring
+import com.diaadia.app.data.FinanceTransaction
 import com.diaadia.app.data.GoalType
+import com.diaadia.app.data.Habit
 import com.diaadia.app.data.HabitRepository
 import com.diaadia.app.data.JournalEntry
 import com.diaadia.app.data.Mood
 import com.diaadia.app.data.PauseSession
+import com.diaadia.app.data.SavingsGoal
 import com.diaadia.app.widget.GardenWidget
 import com.diaadia.app.data.Template
 import com.diaadia.app.logic.computeStats
@@ -35,6 +39,11 @@ class HabitViewModel(app: Application) : AndroidViewModel(app) {
     val vacations = repo.observeVacations().state()
     val pauses = repo.observePauses().state()
     val capsules = repo.observeCapsules().state()
+    val financeAccounts = repo.observeFinanceAccounts().state()
+    val financeTransactions = repo.observeFinanceTransactions().state()
+    val financeBudgets = repo.observeFinanceBudgets().state()
+    val savingsGoals = repo.observeSavingsGoals().state()
+    val financeRecurring = repo.observeFinanceRecurring().state()
     fun saveCapsule(capsule: com.diaadia.app.data.TimeCapsule) = viewModelScope.launch {
         repo.saveCapsule(capsule)
         notices.emit(Notice("Cápsula guardada para tu yo futuro"))
@@ -51,7 +60,12 @@ class HabitViewModel(app: Application) : AndroidViewModel(app) {
     fun weeklyMoods(endExclusive: Long) = repo.observeMoods(endExclusive - 14, endExclusive - 1)
     fun monthMoods(start: Long, end: Long) = repo.observeMoods(start, end)
     fun moods(today: Long) = repo.observeMoods(LocalDate.ofEpochDay(today).withDayOfMonth(1).minusMonths(11).toEpochDay(), today)
-    data class Notice(val text: String, val change: EntryChange? = null, val celebrate: Boolean = false)
+    data class Notice(
+        val text: String,
+        val change: EntryChange? = null,
+        val celebrate: Boolean = false,
+        val onUndo: (suspend () -> Unit)? = null,
+    )
     val notices = MutableSharedFlow<Notice>(extraBufferCapacity = 1)
 
     fun today(): Long = LocalDate.now().toEpochDay()
@@ -250,6 +264,91 @@ class HabitViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteJournal(day: Long) = viewModelScope.launch {
         repo.deleteJournal(day)
         notices.emit(Notice("Entrada eliminada"))
+    }
+
+    // ── Finance actions ─────────────────────────────────────────────────────
+    fun ensureDefaultFinanceAccounts() = viewModelScope.launch {
+        repo.seedDefaultFinanceAccountsIfEmpty()
+    }
+
+    fun saveFinanceAccount(account: FinanceAccount) = viewModelScope.launch {
+        repo.saveFinanceAccount(account)
+        notices.emit(Notice(if (account.id == 0L) "Cuenta creada" else "Cuenta actualizada"))
+    }
+
+    fun deleteFinanceAccount(account: FinanceAccount) = viewModelScope.launch {
+        val archived = repo.deleteOrArchiveFinanceAccount(account)
+        val msg = if (archived) "Cuenta archivada (historial conservado)" else "Cuenta eliminada"
+        notices.emit(Notice(msg, onUndo = { repo.restoreFinanceAccount(account) }))
+    }
+
+    fun restoreFinanceAccount(account: FinanceAccount) = viewModelScope.launch {
+        repo.restoreFinanceAccount(account)
+        notices.emit(Notice("Cuenta «${account.name}» restaurada"))
+    }
+
+    fun saveFinanceTransaction(tx: FinanceTransaction) = viewModelScope.launch {
+        repo.saveFinanceTransaction(tx)
+        notices.emit(Notice(if (tx.id == 0L) "Movimiento registrado" else "Movimiento actualizado"))
+    }
+
+    fun deleteFinanceTransaction(tx: FinanceTransaction) = viewModelScope.launch {
+        repo.deleteFinanceTransaction(tx.id)
+        notices.emit(Notice("Movimiento eliminado", onUndo = { repo.saveFinanceTransaction(tx) }))
+    }
+
+    fun saveFinanceBudget(category: String, monthlyLimitCents: Long) = viewModelScope.launch {
+        repo.saveFinanceBudget(category, monthlyLimitCents)
+        notices.emit(Notice("Presupuesto guardado para $category"))
+    }
+
+    fun deleteFinanceBudget(category: String, previousLimitCents: Long?) = viewModelScope.launch {
+        repo.deleteFinanceBudget(category)
+        notices.emit(
+            Notice(
+                "Presupuesto eliminado",
+                onUndo = previousLimitCents?.takeIf { it > 0L }?.let { prev -> { repo.saveFinanceBudget(category, prev) } },
+            )
+        )
+    }
+
+    fun saveSavingsGoal(goal: SavingsGoal) = viewModelScope.launch {
+        repo.saveSavingsGoal(goal)
+        notices.emit(Notice(if (goal.id == 0L) "Hucha creada" else "Hucha actualizada"))
+    }
+
+    fun contributeToSavingsGoal(goalId: Long, amountCents: Long, fromAccountId: Long?, day: Long = today()) = viewModelScope.launch {
+        repo.contributeToSavingsGoal(goalId, amountCents, fromAccountId, day)
+        notices.emit(Notice("Aportación añadida a tu hucha"))
+    }
+
+    fun deleteSavingsGoal(goal: SavingsGoal) = viewModelScope.launch {
+        repo.deleteSavingsGoal(goal.id)
+        notices.emit(Notice("Hucha eliminada", onUndo = { repo.saveSavingsGoal(goal) }))
+    }
+
+    fun saveFinanceRecurring(recurring: FinanceRecurring) = viewModelScope.launch {
+        repo.saveFinanceRecurring(recurring)
+        notices.emit(Notice(if (recurring.id == 0L) "Fijo / suscripción guardado" else "Fijo / suscripción actualizado"))
+    }
+
+    fun applyFinanceRecurring(item: FinanceRecurring, month: java.time.YearMonth) = viewModelScope.launch {
+        val applied = repo.applyFinanceRecurring(item, month, today())
+        if (applied) notices.emit(Notice("${item.name} aplicado"))
+    }
+
+    fun applyAllPendingRecurring(items: List<FinanceRecurring>, month: java.time.YearMonth) = viewModelScope.launch {
+        val d = today()
+        var applied = 0
+        items.forEach { if (repo.applyFinanceRecurring(it, month, d)) applied++ }
+        if (applied > 0) {
+            notices.emit(Notice(if (applied == 1) "1 fijo aplicado" else "$applied fijos aplicados"))
+        }
+    }
+
+    fun deleteFinanceRecurring(item: FinanceRecurring) = viewModelScope.launch {
+        repo.deleteFinanceRecurring(item.id)
+        notices.emit(Notice("Fijo / suscripción eliminado", onUndo = { repo.saveFinanceRecurring(item) }))
     }
 
     private suspend fun refreshWidget() {

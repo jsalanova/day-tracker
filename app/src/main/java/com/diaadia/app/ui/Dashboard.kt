@@ -383,6 +383,7 @@ fun OverviewHeader(
     heroAvatar: String = "🧙",
     heroLevel: Int = 1,
     onOpenHero: (() -> Unit)? = null,
+    onOpenFinance: (() -> Unit)? = null,
     onExportPdf: (() -> Unit)? = null,
 ) {
     var legend by rememberSaveable { mutableStateOf(false) }
@@ -437,7 +438,19 @@ fun OverviewHeader(
             }
         }
         if (tab == StatsTab.HABITS) {
-            WeeklySummaryButton(vm, today, stats)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    WeeklySummaryButton(vm, today, stats)
+                }
+                if (onOpenFinance != null) {
+                    FilledTonalButton(
+                        onClick = onOpenFinance,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text("💶 Finanzas", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
         }
         if (tab == StatsTab.COMPARE || tab == StatsTab.CALENDAR) return@Column
         FlowRow(

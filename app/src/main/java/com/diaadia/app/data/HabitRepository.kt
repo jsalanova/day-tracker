@@ -170,6 +170,50 @@ class HabitRepository private constructor(context: Context) {
                 db.execSQL("ALTER TABLE JournalEntry ADD COLUMN activities TEXT NOT NULL DEFAULT ''")
             }
         })
+        .addMigrations(object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `FinanceAccount` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `color` INTEGER NOT NULL, " +
+                        "`kind` TEXT NOT NULL, `initialCents` INTEGER NOT NULL, " +
+                        "`archived` INTEGER NOT NULL, `sortOrder` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `FinanceTransaction` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`day` INTEGER NOT NULL, `amountCents` INTEGER NOT NULL, `type` TEXT NOT NULL, " +
+                        "`category` TEXT NOT NULL, `accountId` INTEGER NOT NULL, `toAccountId` INTEGER, " +
+                        "`note` TEXT NOT NULL, `recurringId` INTEGER)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `FinanceBudget` (" +
+                        "`category` TEXT NOT NULL PRIMARY KEY, `monthlyLimitCents` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `SavingsGoal` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `emoji` TEXT NOT NULL, `color` INTEGER NOT NULL, " +
+                        "`targetCents` INTEGER NOT NULL, `savedCents` INTEGER NOT NULL, " +
+                        "`deadlineDay` INTEGER, `accountId` INTEGER)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `FinanceRecurring` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `amountCents` INTEGER NOT NULL, `type` TEXT NOT NULL, " +
+                        "`category` TEXT NOT NULL, `accountId` INTEGER NOT NULL, " +
+                        "`dayOfMonth` INTEGER NOT NULL, `active` INTEGER NOT NULL, " +
+                        "`lastAppliedMonth` INTEGER NOT NULL)"
+                )
+            }
+        })
+        .addMigrations(object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE FinanceRecurring ADD COLUMN frequency TEXT NOT NULL DEFAULT 'MONTHLY'")
+                db.execSQL("ALTER TABLE FinanceRecurring ADD COLUMN monthOfYear INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE FinanceRecurring ADD COLUMN lastAppliedDay INTEGER NOT NULL DEFAULT 0")
+            }
+        })
         .build()
     private val dao = db.dao()
 
@@ -754,6 +798,179 @@ class HabitRepository private constructor(context: Context) {
 
     suspend fun saveTemplate(t: Template) = dao.insertTemplate(t)
     suspend fun deleteTemplate(id: Long) = dao.deleteTemplate(id)
+
+    // ── Finance module ──────────────────────────────────────────────────────
+    fun observeFinanceAccounts() = dao.observeFinanceAccounts()
+    fun observeFinanceTransactions() = dao.observeFinanceTransactions()
+    fun observeFinanceBudgets() = dao.observeFinanceBudgets()
+    fun observeSavingsGoals() = dao.observeSavingsGoals()
+    fun observeFinanceRecurring() = dao.observeFinanceRecurring()
+
+    suspend fun seedDefaultFinanceAccountsIfEmpty() = db.withTransaction {
+        if (dao.financeAccounts().isEmpty()) {
+            com.diaadia.app.logic.defaultFinanceAccounts().forEach { dao.saveFinanceAccount(it) }
+        }
+    }
+
+    suspend fun saveFinanceAccount(account: FinanceAccount) = db.withTransaction {
+        val cleanName = account.name.trim().take(40)
+        require(cleanName.isNotEmpty())
+        val nextOrder = if (account.id == 0L && account.sortOrder == 0) {
+            (dao.financeAccounts().maxOfOrNull { it.sortOrder }?.plus(1)) ?: 0
+        } else account.sortOrder
+        dao.saveFinanceAccount(account.copy(name = cleanName, sortOrder = nextOrder))
+    }
+
+    suspend fun deleteOrArchiveFinanceAccount(account: FinanceAccount): Boolean = db.withTransaction {
+        val txCount = dao.countFinanceTransactionsForAccount(account.id)
+        val recCount = dao.countFinanceRecurringForAccount(account.id)
+        if (txCount > 0 || recCount > 0) {
+            dao.saveFinanceAccount(account.copy(archived = true))
+            true
+        } else {
+            dao.deleteFinanceAccount(account.id)
+            false
+        }
+    }
+
+    suspend fun restoreFinanceAccount(account: FinanceAccount) = dao.saveFinanceAccount(account.copy(archived = false))
+
+    suspend fun deleteFinanceAccount(id: Long) = dao.deleteFinanceAccount(id)
+
+    suspend fun saveFinanceTransaction(tx: FinanceTransaction) {
+        require(tx.amountCents > 0L)
+        if (tx.type == FinanceTxType.TRANSFER) {
+            require(tx.toAccountId != null && tx.toAccountId != tx.accountId)
+        }
+        val cleanCat = tx.category.trim().take(36).ifBlank {
+            when (tx.type) {
+                FinanceTxType.EXPENSE -> "Otros gastos"
+                FinanceTxType.INCOME -> "Otros ingresos"
+                FinanceTxType.TRANSFER -> "Traspaso"
+            }
+        }
+        dao.saveFinanceTransaction(
+            tx.copy(
+                category = cleanCat,
+                note = tx.note.trim().take(160),
+                toAccountId = if (tx.type == FinanceTxType.TRANSFER) tx.toAccountId else null,
+            )
+        )
+    }
+
+    suspend fun deleteFinanceTransaction(id: Long) = dao.deleteFinanceTransaction(id)
+
+    suspend fun saveFinanceBudget(category: String, monthlyLimitCents: Long) {
+        val clean = category.trim().take(36)
+        require(clean.isNotEmpty() && monthlyLimitCents > 0L)
+        dao.saveFinanceBudget(FinanceBudget(clean, monthlyLimitCents))
+    }
+
+    suspend fun deleteFinanceBudget(category: String) = dao.deleteFinanceBudget(category)
+
+    suspend fun saveSavingsGoal(goal: SavingsGoal) {
+        val cleanName = goal.name.trim().take(40)
+        require(cleanName.isNotEmpty() && goal.targetCents > 0L && goal.savedCents >= 0L)
+        dao.saveSavingsGoal(goal.copy(name = cleanName))
+    }
+
+    suspend fun contributeToSavingsGoal(
+        goalId: Long,
+        amountCents: Long,
+        fromAccountId: Long? = null,
+        day: Long = LocalDate.now().toEpochDay(),
+    ) = db.withTransaction {
+        require(amountCents > 0L)
+        val goal = dao.savingsGoal(goalId) ?: return@withTransaction
+        dao.saveSavingsGoal(goal.copy(savedCents = goal.savedCents + amountCents))
+        if (fromAccountId != null) {
+            val destId = goal.accountId?.takeIf { it != fromAccountId }
+            if (destId != null) {
+                dao.saveFinanceTransaction(
+                    FinanceTransaction(
+                        day = day,
+                        amountCents = amountCents,
+                        type = FinanceTxType.TRANSFER,
+                        category = "Traspaso",
+                        accountId = fromAccountId,
+                        toAccountId = destId,
+                        note = "Aportación a ${goal.name}".take(160),
+                    )
+                )
+            } else {
+                dao.saveFinanceTransaction(
+                    FinanceTransaction(
+                        day = day,
+                        amountCents = amountCents,
+                        type = FinanceTxType.EXPENSE,
+                        category = "Ahorro",
+                        accountId = fromAccountId,
+                        note = "Hucha · ${goal.name}".take(160),
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun deleteSavingsGoal(id: Long) = dao.deleteSavingsGoal(id)
+
+    suspend fun saveFinanceRecurring(recurring: FinanceRecurring) {
+        val cleanName = recurring.name.trim().take(40)
+        require(cleanName.isNotEmpty() && recurring.amountCents > 0L)
+        val cleanCat = recurring.category.trim().take(36).ifBlank {
+            if (recurring.type == FinanceTxType.INCOME) "Nómina" else "Suscripciones"
+        }
+        val safeType = if (recurring.type == FinanceTxType.TRANSFER) FinanceTxType.EXPENSE else recurring.type
+        dao.saveFinanceRecurring(
+            recurring.copy(
+                name = cleanName,
+                type = safeType,
+                category = cleanCat,
+                dayOfMonth = recurring.dayOfMonth.coerceIn(1, 28),
+                monthOfYear = recurring.monthOfYear.coerceIn(1, 12),
+            )
+        )
+    }
+
+    suspend fun applyFinanceRecurring(
+        item: FinanceRecurring,
+        month: java.time.YearMonth,
+        today: Long = LocalDate.now().toEpochDay(),
+    ): Boolean = db.withTransaction {
+        if (!com.diaadia.app.logic.isRecurringPending(item, month, today)) return@withTransaction false
+        val ymCode = com.diaadia.app.logic.yearMonthCode(month)
+        val day = when (item.frequency) {
+            FinanceFrequency.WEEKLY, FinanceFrequency.BIWEEKLY -> {
+                val start = month.atDay(1).toEpochDay()
+                val end = month.atEndOfMonth().toEpochDay()
+                today.coerceIn(start, end)
+            }
+            FinanceFrequency.MONTHLY, FinanceFrequency.QUARTERLY, FinanceFrequency.YEARLY -> {
+                month.atDay(item.dayOfMonth.coerceIn(1, month.lengthOfMonth())).toEpochDay()
+            }
+        }
+        val freqTag = item.frequency.label.lowercase()
+        dao.saveFinanceTransaction(
+            FinanceTransaction(
+                day = day,
+                amountCents = item.amountCents,
+                type = if (item.type == FinanceTxType.TRANSFER) FinanceTxType.EXPENSE else item.type,
+                category = item.category,
+                accountId = item.accountId,
+                note = "${item.name} (Fijo $freqTag)".take(160),
+                recurringId = item.id,
+            )
+        )
+        dao.saveFinanceRecurring(
+            item.copy(
+                lastAppliedMonth = maxOf(item.lastAppliedMonth, ymCode),
+                lastAppliedDay = maxOf(item.lastAppliedDay, day),
+            )
+        )
+        true
+    }
+
+    suspend fun deleteFinanceRecurring(id: Long) = dao.deleteFinanceRecurring(id)
 
     companion object {
         @Volatile private var instance: HabitRepository? = null

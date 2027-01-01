@@ -127,7 +127,32 @@ sealed interface Screen {
     data object Settings : Screen
     data object WidgetStudio : Screen
     data object Character : Screen
+    data object Finance : Screen
 }
+
+private val FinanceRouteSaver = androidx.compose.runtime.saveable.Saver<Screen, String>(
+    save = { s ->
+        when (s) {
+            Screen.Finance -> "finance"
+            else -> "home"
+        }
+    },
+    restore = { raw ->
+        if (raw == "finance") Screen.Finance else Screen.Home
+    },
+)
+
+private val FinanceOriginSaver = androidx.compose.runtime.saveable.Saver<Screen, String>(
+    save = { s ->
+        when (s) {
+            Screen.Stats -> "stats"
+            else -> "home"
+        }
+    },
+    restore = { raw ->
+        if (raw == "stats") Screen.Stats else Screen.Home
+    },
+)
 
 @Composable
 fun HabitApp(
@@ -157,8 +182,8 @@ fun HabitApp(
         return
     }
     val filters = remember { HomeFilters() }
-    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
-    var origin by remember { mutableStateOf<Screen>(Screen.Home) }
+    var screen by rememberSaveable(stateSaver = FinanceRouteSaver) { mutableStateOf<Screen>(Screen.Home) }
+    var origin by rememberSaveable(stateSaver = FinanceOriginSaver) { mutableStateOf<Screen>(Screen.Home) }
     var triggerEvening by remember { mutableStateOf(false) }
     AutoUpdateChecker()
     LaunchedEffect(openHabitId) {
@@ -184,6 +209,7 @@ fun HabitApp(
                 "new_habit" -> Screen.Edit(null)
                 "widgets" -> Screen.WidgetStudio
                 "character" -> Screen.Character
+                "finance" -> Screen.Finance
                 else -> Screen.Home
             }
             onRouteOpened()
@@ -193,7 +219,7 @@ fun HabitApp(
         screen = when (val s = screen) {
             is Screen.Edit -> if (s.id != null) Screen.Detail(s.id) else Screen.Home
             is Screen.Detail -> origin
-            Screen.Character -> origin
+            Screen.Character, Screen.Finance -> origin
             Screen.Archived, Screen.WidgetStudio -> Screen.Settings
             else -> Screen.Home
         }
@@ -223,7 +249,7 @@ fun HabitApp(
                 onOpen = { origin = s; screen = Screen.Detail(it) },
                 onAdd = { screen = Screen.Edit(null) },
                 navigate = {
-                    if (it == Screen.Character) origin = s
+                    if (it == Screen.Character || it == Screen.Finance) origin = s
                     screen = it
                 },
                 openEveningInitially = triggerEvening,
@@ -258,6 +284,11 @@ fun HabitApp(
                 onCreateHabit = { screen = Screen.Edit(null) },
                 onOpenHabit = { origin = Screen.Character; screen = Screen.Detail(it) },
             )
+            Screen.Finance -> FinanceScreen(
+                vm = vm,
+                today = currentDay(vm).value,
+                onBack = { screen = origin },
+            )
         }
     }
 }
@@ -273,18 +304,20 @@ private fun currentDay(vm: HabitViewModel) = produceState(vm.today()) {
 }
 
 @Composable
-private fun undoHost(vm: HabitViewModel): SnackbarHostState {
+internal fun undoHost(vm: HabitViewModel): SnackbarHostState {
     val host = remember { SnackbarHostState() }
     val view = androidx.compose.ui.platform.LocalView.current
     LaunchedEffect(vm) {
         vm.notices.collectLatest { notice ->
             val edit = notice.change
+            val undoAction = notice.onUndo
             if (edit != null) view.performHapticFeedback(if (notice.celebrate)
                 android.view.HapticFeedbackConstants.LONG_PRESS else android.view.HapticFeedbackConstants.CLOCK_TICK)
-            val result = host.showSnackbar(notice.text, if (edit != null) "Deshacer" else null,
+            val result = host.showSnackbar(notice.text, if (edit != null || undoAction != null) "Deshacer" else null,
                 duration = SnackbarDuration.Short)
-            if (result == SnackbarResult.ActionPerformed && edit != null) {
-                vm.replace(edit.reversed(), undo = true)
+            if (result == SnackbarResult.ActionPerformed) {
+                if (edit != null) vm.replace(edit.reversed(), undo = true)
+                else undoAction?.invoke()
             }
         }
     }
@@ -704,6 +737,7 @@ private fun HomeScreen(
                         heroAvatar = heroProfile.avatar,
                         heroLevel = heroSheet.level,
                         onOpenHero = { navigate(Screen.Character) },
+                        onOpenFinance = { navigate(Screen.Finance) },
                         onExportPdf = {
                             statsScope.launch {
                                 val currentMonth = java.time.YearMonth.from(LocalDate.ofEpochDay(today))
@@ -868,6 +902,7 @@ private fun HomeScreen(
                         onBadges = { navigate(Screen.Badges) },
                         onCapsules = { navigate(Screen.Capsules) },
                         onMoment = { navigate(Screen.Moment) },
+                        onFinance = { navigate(Screen.Finance) },
                         onEveningCheckIn = if (habits.isNotEmpty()) ({ showEveningCheckIn = true }) else null,
                     )
                 }

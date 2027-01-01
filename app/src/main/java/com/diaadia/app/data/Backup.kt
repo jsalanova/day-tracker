@@ -2,6 +2,7 @@ package com.diaadia.app.data
 
 import androidx.room.withTransaction
 import com.diaadia.app.logic.AvatarCatalog
+import com.diaadia.app.logic.FINANCE_CURRENCY_BY_CODE
 import com.diaadia.app.logic.GardenBackdrop
 import com.diaadia.app.logic.GardenCompanion
 import com.diaadia.app.logic.GardenDecor
@@ -25,6 +26,7 @@ internal data class BackupAppearance(
     val gardenStyle: GardenStyle = GardenStyle(),
     val reminder: Reminder.Config? = null,
     val rpgProfile: RpgProfile = RpgProfile(),
+    val financeCurrency: String = "EUR",
 )
 
 internal suspend fun AppDatabase.encryptedBackup(appearance: BackupAppearance, password: CharArray): ByteArray {
@@ -61,11 +63,25 @@ private class Table(val name: String, columns: String) {
                     } else require(v in 1L..1_000_000L)
                 }
                 "message" -> require(!value.isNullOrBlank())
-                "id", "habitId" -> require(number(key) in 1 until Long.MAX_VALUE)
+                "id", "habitId", "accountId" -> require(number(key) in 1 until Long.MAX_VALUE)
+                "toAccountId", "recurringId" -> value?.let { require(number(key) in 1 until Long.MAX_VALUE) }
                 "createdAt", "day", "start", "end" -> require(number(key) in DAYS)
-                "archived" -> require(value == "0" || value == "1")
-                "name" -> require(!value.isNullOrBlank())
-                "color" -> number(key)
+                "deadlineDay" -> value?.let { require(number(key) in DAYS) }
+                "archived", "active" -> require(value == "0" || value == "1")
+                "name", "category" -> require(!value.isNullOrBlank())
+                "color", "initialCents" -> number(key)
+                "amountCents", "monthlyLimitCents", "targetCents" -> require(number(key) > 0L)
+                "savedCents" -> require(number(key) >= 0L)
+                "dayOfMonth" -> require(number(key) in 1L..31L)
+                "monthOfYear" -> require(number(key) in 1L..12L)
+                "lastAppliedMonth" -> require(number(key) in 0L..999_999L)
+                "lastAppliedDay" -> {
+                    val v = number(key)
+                    require(v == 0L || v in DAYS)
+                }
+                "type" -> FinanceTxType.valueOf(requireNotNull(value))
+                "kind" -> FinanceAccountKind.valueOf(requireNotNull(value))
+                "frequency" -> FinanceFrequency.valueOf(requireNotNull(value))
                 "count", "reference" -> require(number(key) in 0L..Int.MAX_VALUE.toLong())
                 "cents" -> require(number(key) >= 0)
                 "reminderMinutes" -> require(number(key) in -1L..1439L)
@@ -168,7 +184,11 @@ private const val RPG_FORMAT = -14
 internal const val TEMPLATE_PRO_FORMAT = -15
 internal const val AVATAR_3D_FORMAT = -16
 internal const val LIFE_LOG_FORMAT = -17
+internal const val FINANCE_FORMAT = -18
+internal const val FINANCE_FREQ_FORMAT = -19
 private val KNOWN_FORMATS = setOf(
+    FINANCE_FREQ_FORMAT,
+    FINANCE_FORMAT,
     LIFE_LOG_FORMAT,
     AVATAR_3D_FORMAT,
     TEMPLATE_PRO_FORMAT,
@@ -190,7 +210,7 @@ private val KNOWN_FORMATS = setOf(
 private fun tables(format: Int) = buildList {
     add(Table("Habit", "id,name,emoji,color,dailyGoal,goalType,createdAt,archived,unit,limits,reason" +
         when (format) {
-            LIFE_LOG_FORMAT, AVATAR_3D_FORMAT, TEMPLATE_PRO_FORMAT, RPG_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans,rpgAttribute"
+            FINANCE_FREQ_FORMAT, FINANCE_FORMAT, LIFE_LOG_FORMAT, AVATAR_3D_FORMAT, TEMPLATE_PRO_FORMAT, RPG_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans,rpgAttribute"
             DOMAIN_PRO_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans"
             TIMING_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes"
             HABITS_PRO_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes"
@@ -201,7 +221,7 @@ private fun tables(format: Int) = buildList {
             else -> ""
         }))
     add(Table("Entry", "habitId,day,count" + when (format) {
-        LIFE_LOG_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes,durationSeconds,workoutName,workoutLogs,compensatedWith"
+        FINANCE_FREQ_FORMAT, FINANCE_FORMAT, LIFE_LOG_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes,durationSeconds,workoutName,workoutLogs,compensatedWith"
         AVATAR_3D_FORMAT, TEMPLATE_PRO_FORMAT, RPG_FORMAT, DOMAIN_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes,durationSeconds,workoutName,workoutLogs"
         TIMING_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes"
         HABITS_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks"
@@ -214,6 +234,14 @@ private fun tables(format: Int) = buildList {
     add(Table("PauseSession", "id,day,beforeMood,afterMood"))
     if (format < 0 && format <= CAPSULE_FORMAT) {
         add(Table("TimeCapsule", "id,title,message,createdAt,triggerType,targetValue,openedAt"))
+    }
+    if (format < 0 && format <= FINANCE_FORMAT) {
+        add(Table("FinanceAccount", "id,name,emoji,color,kind,initialCents,archived,sortOrder"))
+        add(Table("FinanceBudget", "category,monthlyLimitCents"))
+        add(Table("SavingsGoal", "id,name,emoji,color,targetCents,savedCents,deadlineDay,accountId"))
+        add(Table("FinanceRecurring", "id,name,amountCents,type,category,accountId,dayOfMonth,active,lastAppliedMonth" +
+            if (format <= FINANCE_FREQ_FORMAT) ",frequency,monthOfYear,lastAppliedDay" else ""))
+        add(Table("FinanceTransaction", "id,day,amountCents,type,category,accountId,toAccountId,note,recurringId"))
     }
 }
 
@@ -318,12 +346,12 @@ internal fun readAvatar3DBlock(input: DataInputStream): Pair<Boolean, RpgProfile
 internal suspend fun AppDatabase.backup(appearance: BackupAppearance): ByteArray {
     val bytes = ByteArrayOutputStream()
     val output = DataOutputStream(bytes)
-    output.writeInt(LIFE_LOG_FORMAT)
+    output.writeInt(FINANCE_FREQ_FORMAT)
     output.field(appearance.palette)
     output.writeBoolean(appearance.hearts)
     withTransaction {
         val sql = openHelper.writableDatabase
-        for (table in tables(LIFE_LOG_FORMAT)) {
+        for (table in tables(FINANCE_FREQ_FORMAT)) {
             sql.query(table.select).use { cursor ->
                 output.writeInt(cursor.count)
                 while (cursor.moveToNext()) {
@@ -350,6 +378,8 @@ internal suspend fun AppDatabase.backup(appearance: BackupAppearance): ByteArray
         reminder.times.forEach { output.field(it.toString()) }
     }
     writeAvatar3DBlock(output, appearance.gardenStyle.showHeroInGarden, appearance.rpgProfile)
+    val safeCurrency = if (appearance.financeCurrency in FINANCE_CURRENCY_BY_CODE) appearance.financeCurrency else "EUR"
+    output.field(safeCurrency)
     return bytes.toByteArray()
 }
 
@@ -367,9 +397,10 @@ internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalett
     var gardenStyle = GardenStyle()
     var reminder: Reminder.Config? = null
     var rpgProfile = RpgProfile()
+    var financeCurrency = "EUR"
     withTransaction {
         val sql = openHelper.writableDatabase
-        for (table in tables(LIFE_LOG_FORMAT).asReversed()) sql.execSQL("DELETE FROM `${table.name}`")
+        for (table in tables(FINANCE_FREQ_FORMAT).asReversed()) sql.execSQL("DELETE FROM `${table.name}`")
         for (table in tables) {
             val count = input.readInt()
             require(count in 0..input.available() / (4 * table.fields.size))
@@ -418,6 +449,11 @@ internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalett
                 showHeroInGarden = restoredShowHero
                 rpgProfile = restoredProfile
             }
+            if (format <= FINANCE_FORMAT) {
+                val restoredCurrency = requireNotNull(input.field())
+                require(restoredCurrency in FINANCE_CURRENCY_BY_CODE)
+                financeCurrency = restoredCurrency
+            }
             gardenStyle = GardenStyle(
                 species = species,
                 pot = pot,
@@ -432,5 +468,5 @@ internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalett
         }
         require(input.read() == -1)
     }
-    return BackupAppearance(palette, hearts == 1, gardenStyle, reminder, rpgProfile)
+    return BackupAppearance(palette, hearts == 1, gardenStyle, reminder, rpgProfile, financeCurrency)
 }

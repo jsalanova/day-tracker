@@ -28,7 +28,9 @@ import com.diaadia.app.data.DailyBackup
 import com.diaadia.app.data.encryptedBackup
 import com.diaadia.app.data.restoreBackup
 import com.diaadia.app.logic.CsvExporter
+import com.diaadia.app.logic.financeSettings
 import com.diaadia.app.logic.rpgProfile
+import com.diaadia.app.logic.saveFinanceCurrency
 import com.diaadia.app.logic.saveRpgProfile
 import com.diaadia.app.widget.HabitWidget
 import com.diaadia.app.widget.GardenWidget
@@ -95,6 +97,7 @@ internal class BackupViewModel(app: Application) : AndroidViewModel(app) {
                         context.gardenStyle(),
                         com.diaadia.app.logic.Reminder.config(context),
                         context.rpgProfile(),
+                        context.financeSettings().currency.code,
                     ),
                     password,
                 )
@@ -137,10 +140,11 @@ internal class BackupViewModel(app: Application) : AndroidViewModel(app) {
                         .putString("palette", appearance.palette).putBoolean("hearts", appearance.hearts).commit()
                     val savedGarden = context.saveGardenStyle(appearance.gardenStyle)
                     val savedRpg = context.saveRpgProfile(appearance.rpgProfile, commit = true)
+                    val savedFinance = context.saveFinanceCurrency(appearance.financeCurrency, commit = true)
                     val savedReminder = appearance.reminder?.let {
                         com.diaadia.app.logic.Reminder.restoreConfig(context, it)
                     } ?: true
-                    val saved = savedAppearance && savedGarden && savedRpg && savedReminder
+                    val saved = savedAppearance && savedGarden && savedRpg && savedFinance && savedReminder
                     com.diaadia.app.logic.Reminder.schedule(context, com.diaadia.app.data.HabitRepository.get(context).habits(), changed = true)
                     com.diaadia.app.logic.Reminder.refresh(context)
                     HabitWidget().updateAll(context)

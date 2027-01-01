@@ -437,6 +437,86 @@ fun Template.parseExtraConfig(): TemplateExtraConfig {
     }.getOrDefault(TemplateExtraConfig())
 }
 
+enum class FinanceTxType(val label: String) {
+    EXPENSE("Gasto"),
+    INCOME("Ingreso"),
+    TRANSFER("Traspaso"),
+}
+
+enum class FinanceAccountKind(val label: String, val emoji: String) {
+    BANK("Cuenta bancaria", "🏦"),
+    CASH("Efectivo", "💵"),
+    SAVINGS("Ahorro", "🐷"),
+    CARD("Tarjeta", "💳"),
+}
+
+enum class FinanceFrequency(val label: String, val shortLabel: String) {
+    WEEKLY("Semanal", "sem."),
+    BIWEEKLY("Quincenal", "15 d"),
+    MONTHLY("Mensual", "mes"),
+    QUARTERLY("Trimestral", "trim."),
+    YEARLY("Anual", "año"),
+}
+
+@Entity
+data class FinanceAccount(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val emoji: String = "🏦",
+    val color: Long = 0xFF3F7CAC,
+    val kind: FinanceAccountKind = FinanceAccountKind.BANK,
+    val initialCents: Long = 0L,
+    val archived: Boolean = false,
+    val sortOrder: Int = 0,
+)
+
+@Entity
+data class FinanceTransaction(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val day: Long,
+    val amountCents: Long,
+    val type: FinanceTxType,
+    val category: String,
+    val accountId: Long,
+    val toAccountId: Long? = null,
+    val note: String = "",
+    val recurringId: Long? = null,
+)
+
+@Entity
+data class FinanceBudget(
+    @PrimaryKey val category: String,
+    val monthlyLimitCents: Long,
+)
+
+@Entity
+data class SavingsGoal(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val emoji: String = "🎯",
+    val color: Long = 0xFF2E7D6B,
+    val targetCents: Long,
+    val savedCents: Long = 0L,
+    val deadlineDay: Long? = null,
+    val accountId: Long? = null,
+)
+
+@Entity
+data class FinanceRecurring(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val amountCents: Long,
+    val type: FinanceTxType = FinanceTxType.EXPENSE,
+    val category: String,
+    val accountId: Long,
+    val dayOfMonth: Int = 1,
+    val active: Boolean = true,
+    val lastAppliedMonth: Int = 0,
+    @ColumnInfo(defaultValue = "'MONTHLY'") val frequency: FinanceFrequency = FinanceFrequency.MONTHLY,
+    @ColumnInfo(defaultValue = "1") val monthOfYear: Int = 1,
+    @ColumnInfo(defaultValue = "0") val lastAppliedDay: Long = 0L,
+)
+
 @Dao
 interface HabitDao {
     @Query("SELECT * FROM Vacation ORDER BY start")
@@ -540,11 +620,70 @@ interface HabitDao {
 
     @Query("DELETE FROM TimeCapsule WHERE id = :id")
     suspend fun deleteCapsule(id: Long)
+
+    // ── Finance module ──────────────────────────────────────────────────────
+    @Query("SELECT * FROM FinanceAccount ORDER BY sortOrder, id")
+    fun observeFinanceAccounts(): Flow<List<FinanceAccount>>
+
+    @Query("SELECT * FROM FinanceAccount ORDER BY sortOrder, id")
+    suspend fun financeAccounts(): List<FinanceAccount>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveFinanceAccount(account: FinanceAccount): Long
+
+    @Query("DELETE FROM FinanceAccount WHERE id = :id")
+    suspend fun deleteFinanceAccount(id: Long)
+
+    @Query("SELECT COUNT(*) FROM FinanceTransaction WHERE accountId = :accountId OR toAccountId = :accountId")
+    suspend fun countFinanceTransactionsForAccount(accountId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM FinanceRecurring WHERE accountId = :accountId")
+    suspend fun countFinanceRecurringForAccount(accountId: Long): Int
+
+    @Query("SELECT * FROM FinanceTransaction ORDER BY day DESC, id DESC")
+    fun observeFinanceTransactions(): Flow<List<FinanceTransaction>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveFinanceTransaction(tx: FinanceTransaction): Long
+
+    @Query("DELETE FROM FinanceTransaction WHERE id = :id")
+    suspend fun deleteFinanceTransaction(id: Long)
+
+    @Query("SELECT * FROM FinanceBudget ORDER BY category")
+    fun observeFinanceBudgets(): Flow<List<FinanceBudget>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveFinanceBudget(budget: FinanceBudget)
+
+    @Query("DELETE FROM FinanceBudget WHERE category = :category")
+    suspend fun deleteFinanceBudget(category: String)
+
+    @Query("SELECT * FROM SavingsGoal ORDER BY id")
+    fun observeSavingsGoals(): Flow<List<SavingsGoal>>
+
+    @Query("SELECT * FROM SavingsGoal WHERE id = :id")
+    suspend fun savingsGoal(id: Long): SavingsGoal?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveSavingsGoal(goal: SavingsGoal): Long
+
+    @Query("DELETE FROM SavingsGoal WHERE id = :id")
+    suspend fun deleteSavingsGoal(id: Long)
+
+    @Query("SELECT * FROM FinanceRecurring ORDER BY dayOfMonth, id")
+    fun observeFinanceRecurring(): Flow<List<FinanceRecurring>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveFinanceRecurring(recurring: FinanceRecurring): Long
+
+    @Query("DELETE FROM FinanceRecurring WHERE id = :id")
+    suspend fun deleteFinanceRecurring(id: Long)
 }
 
 @TypeConverters(LimitConverter::class)
 @Database(entities = [Habit::class, Entry::class, Template::class, JournalEntry::class, Vacation::class,
-    PauseSession::class, TimeCapsule::class], version = 17, exportSchema = false)
+    PauseSession::class, TimeCapsule::class, FinanceAccount::class, FinanceTransaction::class,
+    FinanceBudget::class, SavingsGoal::class, FinanceRecurring::class], version = 19, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): HabitDao
 }

@@ -342,4 +342,65 @@ class BackupTest {
             db.close()
         }
     }
+
+    @Test
+    fun financeFormat18PreservesAccountsTransactionsBudgetsGoalsRecurringAndCurrency() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val dao = db.dao()
+            val today = 20_500L
+            val accBank = dao.saveFinanceAccount(
+                FinanceAccount(name = "Cuenta nómina", emoji = "🏦", color = 0xFF3F7CAC, kind = FinanceAccountKind.BANK, initialCents = 1500_00L)
+            )
+            val accSav = dao.saveFinanceAccount(
+                FinanceAccount(name = "Ahorro", emoji = "🐷", color = 0xFFD9822B, kind = FinanceAccountKind.SAVINGS, initialCents = 500_00L, sortOrder = 1)
+            )
+            val recId = dao.saveFinanceRecurring(
+                FinanceRecurring(
+                    name = "Prime anual",
+                    amountCents = 49_90L,
+                    type = FinanceTxType.EXPENSE,
+                    category = "Suscripciones",
+                    accountId = accBank,
+                    dayOfMonth = 15,
+                    active = true,
+                    lastAppliedMonth = 202701,
+                    frequency = FinanceFrequency.YEARLY,
+                    monthOfYear = 10,
+                    lastAppliedDay = today,
+                )
+            )
+            dao.saveFinanceTransaction(
+                FinanceTransaction(day = today, amountCents = 42_50L, type = FinanceTxType.EXPENSE, category = "Comida", accountId = accBank, note = "Mercado")
+            )
+            dao.saveFinanceTransaction(
+                FinanceTransaction(day = today, amountCents = 200_00L, type = FinanceTxType.TRANSFER, category = "Traspaso", accountId = accBank, toAccountId = accSav, note = "Ahorro mes")
+            )
+            dao.saveFinanceBudget(FinanceBudget("Comida", 350_00L))
+            dao.saveSavingsGoal(
+                SavingsGoal(name = "Viaje a Japón", emoji = "✈️", color = 0xFF2E7D6B, targetCents = 3000_00L, savedCents = 800_00L, deadlineDay = today + 365L, accountId = accSav)
+            )
+
+            val payload = db.backup(BackupAppearance("rose", false, financeCurrency = "USD"))
+            dao.deleteFinanceAccount(accBank)
+            dao.deleteFinanceAccount(accSav)
+            dao.deleteFinanceBudget("Comida")
+            dao.deleteFinanceRecurring(recId)
+
+            val restored = db.restoreBackup(payload, setOf("rose"))
+            assertEquals("USD", restored.financeCurrency)
+            assertEquals(2, dao.financeAccounts().size)
+            assertEquals(2, dao.observeFinanceTransactions().first().size)
+            assertEquals(350_00L, dao.observeFinanceBudgets().first().single().monthlyLimitCents)
+            assertEquals("Viaje a Japón", dao.observeSavingsGoals().first().single().name)
+            val restoredRec = dao.observeFinanceRecurring().first().single()
+            assertEquals(49_90L, restoredRec.amountCents)
+            assertEquals(FinanceFrequency.YEARLY, restoredRec.frequency)
+            assertEquals(10, restoredRec.monthOfYear)
+            assertEquals(today, restoredRec.lastAppliedDay)
+        } finally {
+            db.close()
+        }
+    }
 }
