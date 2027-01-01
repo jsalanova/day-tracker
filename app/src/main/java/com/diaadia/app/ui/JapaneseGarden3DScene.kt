@@ -494,40 +494,15 @@ internal fun JapaneseGarden3DScene(
                     Modifier.align(Alignment.TopEnd).padding(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Surface(
-                        modifier = Modifier
-                            .clickable {
-                                webViewRef?.evaluateJavascript("window.triggerGardenAction('RESET_CAMERA', null)", null)
-                            }
-                            .semantics { contentDescription = "Centrar cámara 3D" },
-                        shape = CircleShape,
-                        color = Color(0xB8141C1B),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                    ) {
-                        Text("↻", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
                     if (onToggleAudio != null) {
                         Surface(
                             modifier = Modifier
                                 .clickable(onClick = onToggleAudio)
                                 .semantics { contentDescription = if (audioEnabled) "Silenciar sonido zen" else "Activar sonido zen" },
                             shape = CircleShape,
-                            color = Color(0xB8141C1B),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                            color = Color(0x99141C1B),
                         ) {
                             Text(if (audioEnabled) "🔊" else "🔇", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 12.sp)
-                        }
-                    }
-                    if (onSharePostcard != null) {
-                        Surface(
-                            modifier = Modifier
-                                .clickable(onClick = onSharePostcard)
-                                .semantics { contentDescription = "Compartir postal del jardín" },
-                            shape = CircleShape,
-                            color = Color(0xB8141C1B),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                        ) {
-                            Text("📸", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 12.sp)
                         }
                     }
                     if (onOpenZenMode != null) {
@@ -536,8 +511,7 @@ internal fun JapaneseGarden3DScene(
                                 .clickable(onClick = onOpenZenMode)
                                 .semantics { contentDescription = "Modo Zen pantalla completa" },
                             shape = CircleShape,
-                            color = Color(0xB8141C1B),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                            color = Color(0x99141C1B),
                         ) {
                             Text("⛶", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
@@ -548,6 +522,7 @@ internal fun JapaneseGarden3DScene(
                 if (onQuickWater != null && !vacationPaused) {
                     val sel = stats.firstOrNull { it.progress.habit.id == selectedHabitId }
                     if (sel != null && !sel.progress.doneToday && sel.progress.habit.weekdays.includes(sel.progress.day)) {
+                        val waterLabel = if (sel.progress.habit.emoji == "💧") "💧 Regar" else "💧 Regar ${sel.progress.habit.emoji}"
                         Box(
                             Modifier
                                 .align(Alignment.BottomEnd)
@@ -559,7 +534,7 @@ internal fun JapaneseGarden3DScene(
                                 .padding(horizontal = 11.dp, vertical = 5.dp),
                         ) {
                             Text(
-                                "💧 Regar ${sel.progress.habit.emoji}",
+                                waterLabel,
                                 color = MaterialTheme.colorScheme.onPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,

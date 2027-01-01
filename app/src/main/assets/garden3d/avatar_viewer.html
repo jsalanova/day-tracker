@@ -44,7 +44,12 @@
       white-space: nowrap;
       pointer-events: none;
       transition: opacity 0.45s ease;
+      animation: hintAutoFade 4.5s ease forwards;
       z-index: 4;
+    }
+    @keyframes hintAutoFade {
+      0%, 72% { opacity: 1; }
+      100% { opacity: 0; }
     }
   </style>
   <script type="importmap">

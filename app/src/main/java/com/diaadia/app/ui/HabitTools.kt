@@ -2,7 +2,11 @@ package com.diaadia.app.ui
 
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,8 +14,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,6 +28,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +49,7 @@ import com.diaadia.app.logic.IntervalPhase
 import com.diaadia.app.logic.ZenSoundscapeEngine
 import com.diaadia.app.logic.computeIntervalFrame
 import com.diaadia.app.logic.formatClockHms
+import com.diaadia.app.logic.resolvedRpgAttribute
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -626,22 +636,48 @@ internal fun HabitTimerDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+internal fun suggestedCompensations(habit: Habit, recentActivities: List<String> = emptyList()): List<String> {
+    val attr = habit.resolvedRpgAttribute()
+    val defaults = when {
+        habit.trackingMode == com.diaadia.app.data.TrackingMode.CARDIO ||
+            habit.trackingMode == com.diaadia.app.data.TrackingMode.STRENGTH ||
+            attr == com.diaadia.app.data.RpgAttribute.STR ||
+            attr == com.diaadia.app.data.RpgAttribute.DEX ->
+            listOf("Caminata", "Pádel", "Bici", "Natación", "Yoga", "Estiramientos")
+        habit.trackingMode == com.diaadia.app.data.TrackingMode.READING ||
+            attr == com.diaadia.app.data.RpgAttribute.INT ->
+            listOf("Audiolibro", "Podcast", "Documental", "Artículo", "Apuntes")
+        attr == com.diaadia.app.data.RpgAttribute.WIS ->
+            listOf("Respiración", "Paseo sin móvil", "Diario", "Estiramientos")
+        else ->
+            listOf("Caminata", "Estiramientos", "Pádel", "Bici", "Lectura", "Descanso activo")
+    }
+    val seen = HashSet<String>()
+    return (recentActivities + defaults)
+        .map { com.diaadia.app.data.normalizeTag(it) }
+        .filter { it.isNotEmpty() && seen.add(it.lowercase()) }
+        .take(8)
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun QuickEntryDialog(
     stats: HabitStats,
     day: Long,
     shieldsAvailable: Int,
+    recentActivities: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (EntryChange) -> Unit,
     onSkip: (Boolean, String) -> Unit,
     onFreeze: () -> Unit,
+    onCompensate: (activity: String, note: String, alsoLogInJournal: Boolean) -> Unit = { _, _, _ -> },
 ) {
     val habit = stats.progress.habit
     val beforeCount = stats.counts[day]
     val beforeTags = stats.tags[day].orEmpty()
     val beforeSkipped = day in stats.skippedDays
     val beforeFrozen = day in stats.frozenDays
+    val beforeCompensated = stats.compensatedDays[day].orEmpty()
     val beforeNote = stats.notes[day].orEmpty()
     val beforeSubtasks = stats.subtasksDone[day].orEmpty()
     val beforeTimes = stats.eventTimes[day].orEmpty()
@@ -657,6 +693,10 @@ internal fun QuickEntryDialog(
     var input by remember(habit.id, day) { mutableStateOf(formatScaled(beforeCount ?: target.coerceAtLeast(min), scale)) }
     var note by remember(habit.id, day) { mutableStateOf(beforeNote) }
     var times by remember(habit.id, day) { mutableStateOf(beforeTimes) }
+    var compensateMode by remember(habit.id, day) { mutableStateOf(beforeCompensated.isNotBlank()) }
+    var compActivity by remember(habit.id, day) { mutableStateOf(beforeCompensated) }
+    var compAlsoJournal by remember(habit.id, day) { mutableStateOf(true) }
+    val compSuggestions = remember(habit.id, recentActivities) { suggestedCompensations(habit, recentActivities).take(6) }
     val count = if (scale > 1) parseScaled(input, scale) else input.toIntOrNull()
     val valid = count != null && count >= min
     val canUseShield = shieldsAvailable > 0 && !beforeFrozen && !beforeSkipped && !stats.progress.met
@@ -669,7 +709,7 @@ internal fun QuickEntryDialog(
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     LocalDate.ofEpochDay(day).format(stripDateFormat).replaceFirstChar { it.uppercase() } +
@@ -677,166 +717,271 @@ internal fun QuickEntryDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = { input = formatScaled(((count ?: min) - step).coerceAtLeast(min), scale) },
-                        enabled = count != null && count > min,
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.size(44.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    ) { Text("−", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
-                    OutlinedTextField(
-                        value = input,
-                        onValueChange = { raw -> if (raw.all { it.isDigit() || (scale > 1 && (it == ',' || it == '.')) }) input = raw },
-                        modifier = Modifier.weight(1f),
-                        label = { Text(habit.unit.ifBlank { "Cantidad" }) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = if (scale > 1) KeyboardType.Decimal else KeyboardType.Number),
-                        isError = !valid,
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = !compensateMode,
+                        onClick = { compensateMode = false },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        icon = {},
+                        label = { Text("Registrar", maxLines = 1, softWrap = false) },
                     )
-                    FilledTonalButton(
-                        onClick = { input = formatScaled(((count ?: 0) + step), scale) },
-                        enabled = count != null && count <= Int.MAX_VALUE - step,
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.size(44.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    ) { Text("+", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+                    SegmentedButton(
+                        selected = compensateMode,
+                        onClick = { compensateMode = true },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        icon = {},
+                        label = { Text("Compensar", maxLines = 1, softWrap = false) },
+                    )
                 }
-                if (target > 1 || step > 1) {
+
+                val reduceMotion = rememberReduceMotion()
+                AnimatedContent(
+                    targetState = compensateMode,
+                    transitionSpec = {
+                        sharedAxisXTransform(forward = targetState, reduceMotion = reduceMotion)
+                    },
+                    modifier = if (reduceMotion) Modifier else Modifier.animateContentSize(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)),
+                    label = "QuickEntryMode",
+                ) { inCompensateMode ->
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (!inCompensateMode) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = { input = formatScaled(((count ?: min) - step).coerceAtLeast(min), scale) },
+                            enabled = count != null && count > min,
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("−", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+                        OutlinedTextField(
+                            value = input,
+                            onValueChange = { raw -> if (raw.all { it.isDigit() || (scale > 1 && (it == ',' || it == '.')) }) input = raw },
+                            modifier = Modifier.weight(1f),
+                            label = { Text(habit.unit.ifBlank { "Cantidad" }) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = if (scale > 1) KeyboardType.Decimal else KeyboardType.Number),
+                            isError = !valid,
+                        )
+                        FilledTonalButton(
+                            onClick = { input = formatScaled(((count ?: 0) + step), scale) },
+                            enabled = count != null && count <= Int.MAX_VALUE - step,
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("+", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+                    }
+                    if (target > 1 || step > 1) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            val base = beforeCount ?: 0
+                            if (step > 1 || scale > 1) {
+                                AssistChip(
+                                    onClick = { input = formatScaled(base + step, scale) },
+                                    label = { Text("+${formatScaled(step, scale)}") },
+                                )
+                            }
+                            if (habit.goalType != GoalType.MAXIMUM) {
+                                AssistChip(
+                                    onClick = { input = formatScaled(target, scale) },
+                                    label = { Text("Meta (${formatScaled(target, scale)})") },
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { if (it.length <= 240) note = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Mini-nota (opcional)") },
+                        placeholder = { Text("¿Cómo fue hoy?") },
+                        maxLines = 3,
+                    )
+                    if (habit.tracksEventTimes || times.isNotEmpty()) {
+                        HorizontalDivider()
+                        DayTimesEditorSection(
+                            times = times,
+                            isToday = isRealToday,
+                            onTimesChange = { nextTimes ->
+                                val prevSize = times.size
+                                times = nextTimes
+                                val cur = input.toIntOrNull() ?: 0
+                                if (nextTimes.size > prevSize) {
+                                    val expected = if (prevSize == 0 && beforeCount == null) nextTimes.size * step else cur + (nextTimes.size - prevSize) * step
+                                    input = expected.coerceAtLeast(nextTimes.size).toString()
+                                } else if (nextTimes.size < prevSize && cur > min) {
+                                    input = (cur - (prevSize - nextTimes.size) * step).coerceAtLeast(nextTimes.size.coerceAtLeast(min)).toString()
+                                }
+                            },
+                        )
+                    }
+                    HorizontalDivider()
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSkip(!beforeSkipped, note.trim()) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(if (beforeSkipped) "Deshacer salto" else "⏭ Saltar día")
+                        }
+                        if (canUseShield) {
+                            FilledTonalButton(
+                                onClick = onFreeze,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("🛡️ Usar escudo ($shieldsAvailable)")
+                            }
+                        }
+                    }
+                    if (beforeCount != null || beforeSkipped || beforeFrozen || beforeCompensated.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                onSave(
+                                    EntryChange(
+                                        habit = habit,
+                                        day = day,
+                                        before = beforeCount,
+                                        after = null,
+                                        beforeTags = beforeTags,
+                                        afterTags = emptyList(),
+                                        beforeSkipped = beforeSkipped,
+                                        afterSkipped = false,
+                                        beforeFrozen = beforeFrozen,
+                                        afterFrozen = false,
+                                        beforeNote = beforeNote,
+                                        afterNote = "",
+                                        beforeSubtasks = beforeSubtasks,
+                                        afterSubtasks = emptyList(),
+                                        beforeTimes = beforeTimes,
+                                        afterTimes = emptyList(),
+                                        beforeDurationSeconds = beforeDur,
+                                        afterDurationSeconds = 0,
+                                        beforeWorkoutName = beforeWorkoutName,
+                                        afterWorkoutName = "",
+                                        beforeWorkoutLogs = beforeWorkoutLogs,
+                                        afterWorkoutLogs = emptyList(),
+                                        beforeCompensatedWith = beforeCompensated,
+                                        afterCompensatedWith = "",
+                                    )
+                                )
+                            },
+                        ) { Text("Quitar registro") }
+                    }
+                } else {
+                    Text(
+                        "Mantiene tu racha y cumplimiento sin alterar las métricas de ${habit.name}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        val base = beforeCount ?: 0
-                        if (step > 1 || scale > 1) {
-                            AssistChip(
-                                onClick = { input = formatScaled(base + step, scale) },
-                                label = { Text("+${formatScaled(step, scale)}") },
-                            )
-                        }
-                        if (habit.goalType != GoalType.MAXIMUM) {
-                            AssistChip(
-                                onClick = { input = formatScaled(target, scale) },
-                                label = { Text("Meta (${formatScaled(target, scale)})") },
+                        compSuggestions.forEach { option ->
+                            FilterChip(
+                                selected = compActivity.equals(option, ignoreCase = true),
+                                onClick = { compActivity = option },
+                                label = { Text(option) },
                             )
                         }
                     }
-                }
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { if (it.length <= 240) note = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Mini-nota (opcional)") },
-                    placeholder = { Text("¿Cómo fue hoy?") },
-                    maxLines = 3,
-                )
-                if (habit.tracksEventTimes || times.isNotEmpty()) {
-                    HorizontalDivider()
-                    DayTimesEditorSection(
-                        times = times,
-                        isToday = isRealToday,
-                        onTimesChange = { nextTimes ->
-                            val prevSize = times.size
-                            times = nextTimes
-                            val cur = input.toIntOrNull() ?: 0
-                            if (nextTimes.size > prevSize) {
-                                val expected = if (prevSize == 0 && beforeCount == null) nextTimes.size * step else cur + (nextTimes.size - prevSize) * step
-                                input = expected.coerceAtLeast(nextTimes.size).toString()
-                            } else if (nextTimes.size < prevSize && cur > min) {
-                                input = (cur - (prevSize - nextTimes.size) * step).coerceAtLeast(nextTimes.size.coerceAtLeast(min)).toString()
-                            }
-                        },
+                    OutlinedTextField(
+                        value = compActivity,
+                        onValueChange = { if (it.length <= com.diaadia.app.data.MAX_TAG_LENGTH) compActivity = it.replace('\n', ' ') },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Actividad sustituta") },
+                        placeholder = { Text("Ej. Pádel, Caminata, Bici") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (compActivity.isNotBlank()) {
+                                    onCompensate(compActivity.trim(), note.trim(), compAlsoJournal)
+                                }
+                            },
+                        ),
                     )
-                }
-                HorizontalDivider()
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { onSkip(!beforeSkipped, note.trim()) },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { compAlsoJournal = !compAlsoJournal }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(if (beforeSkipped) "Deshacer salto" else "⏭ Saltar día")
+                        Text(
+                            "Añadir también a Actividades del diario",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = compAlsoJournal,
+                            onCheckedChange = { compAlsoJournal = it },
+                        )
                     }
-                    if (canUseShield) {
-                        FilledTonalButton(
-                            onClick = onFreeze,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    if (beforeCompensated.isNotBlank()) {
+                        TextButton(
+                            onClick = { onCompensate("", "", false) },
+                            contentPadding = PaddingValues(horizontal = 4.dp),
                         ) {
-                            Text("🛡️ Usar escudo ($shieldsAvailable)")
+                            Text("Quitar compensación", color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
-                if (beforeCount != null || beforeSkipped || beforeFrozen) {
-                    TextButton(
-                        onClick = {
-                            onSave(
-                                EntryChange(
-                                    habit = habit,
-                                    day = day,
-                                    before = beforeCount,
-                                    after = null,
-                                    beforeTags = beforeTags,
-                                    afterTags = emptyList(),
-                                    beforeSkipped = beforeSkipped,
-                                    afterSkipped = false,
-                                    beforeFrozen = beforeFrozen,
-                                    afterFrozen = false,
-                                    beforeNote = beforeNote,
-                                    afterNote = "",
-                                    beforeSubtasks = beforeSubtasks,
-                                    afterSubtasks = emptyList(),
-                                    beforeTimes = beforeTimes,
-                                    afterTimes = emptyList(),
-                                    beforeDurationSeconds = beforeDur,
-                                    afterDurationSeconds = 0,
-                                    beforeWorkoutName = beforeWorkoutName,
-                                    afterWorkoutName = "",
-                                    beforeWorkoutLogs = beforeWorkoutLogs,
-                                    afterWorkoutLogs = emptyList(),
-                                )
-                            )
-                        },
-                    ) { Text("Quitar registro") }
+                    }
                 }
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    onSave(
-                        EntryChange(
-                            habit = habit,
-                            day = day,
-                            before = beforeCount,
-                            after = count,
-                            beforeTags = beforeTags,
-                            afterTags = beforeTags,
-                            beforeSkipped = beforeSkipped,
-                            afterSkipped = false,
-                            beforeFrozen = beforeFrozen,
-                            afterFrozen = false,
-                            beforeNote = beforeNote,
-                            afterNote = note.trim(),
-                            beforeSubtasks = beforeSubtasks,
-                            afterSubtasks = beforeSubtasks,
-                            beforeTimes = beforeTimes,
-                            afterTimes = if (count == null || count == 0) emptyList() else times,
-                            beforeDurationSeconds = beforeDur,
-                            afterDurationSeconds = if (count == null || count == 0) 0 else beforeDur,
-                            beforeWorkoutName = beforeWorkoutName,
-                            afterWorkoutName = if (count == null || count == 0) "" else beforeWorkoutName,
-                            beforeWorkoutLogs = beforeWorkoutLogs,
-                            afterWorkoutLogs = if (count == null || count == 0) emptyList() else beforeWorkoutLogs,
+            if (compensateMode) {
+                Button(
+                    onClick = { onCompensate(compActivity.trim(), note.trim(), compAlsoJournal) },
+                    enabled = compActivity.isNotBlank(),
+                ) { Text("Compensar") }
+            } else {
+                Button(
+                    onClick = {
+                        onSave(
+                            EntryChange(
+                                habit = habit,
+                                day = day,
+                                before = beforeCount,
+                                after = count,
+                                beforeTags = beforeTags,
+                                afterTags = beforeTags,
+                                beforeSkipped = beforeSkipped,
+                                afterSkipped = false,
+                                beforeFrozen = beforeFrozen,
+                                afterFrozen = false,
+                                beforeNote = beforeNote,
+                                afterNote = note.trim(),
+                                beforeSubtasks = beforeSubtasks,
+                                afterSubtasks = beforeSubtasks,
+                                beforeTimes = beforeTimes,
+                                afterTimes = if (count == null || count == 0) emptyList() else times,
+                                beforeDurationSeconds = beforeDur,
+                                afterDurationSeconds = if (count == null || count == 0) 0 else beforeDur,
+                                beforeWorkoutName = beforeWorkoutName,
+                                afterWorkoutName = if (count == null || count == 0) "" else beforeWorkoutName,
+                                beforeWorkoutLogs = beforeWorkoutLogs,
+                                afterWorkoutLogs = if (count == null || count == 0) emptyList() else beforeWorkoutLogs,
+                                beforeCompensatedWith = beforeCompensated,
+                                afterCompensatedWith = "",
+                            )
                         )
-                    )
-                },
-                enabled = valid,
-            ) { Text("Guardar") }
+                    },
+                    enabled = valid,
+                ) { Text("Guardar") }
+            }
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancelar") } },
     )

@@ -121,6 +121,7 @@ fun Heatmap(stats: HabitStats, today: Long, color: Color, weeks: Int = 15, modif
             val fill = when {
                 day in stats.frozenDays -> shieldTint
                 day in stats.skippedDays -> skipTint
+                day in stats.compensatedDays -> color.copy(alpha = 0.78f)
                 c == null -> track
                 habit.goalType == GoalType.MAXIMUM -> habit.limitState(day, c).tint()
                 habit.dayMet(day, c) -> color

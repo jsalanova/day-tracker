@@ -54,17 +54,19 @@ data class Progress(
     val value: Int,
     val skipped: Boolean = false,
     val frozen: Boolean = false,
+    val compensatedWith: String = "",
 ) {
+    val compensated: Boolean get() = compensatedWith.isNotBlank()
     val target = habit.targetOn(day)
     val met = when (habit.goalType) {
         GoalType.WEEKLY, GoalType.MONTHLY -> value >= target
-        else -> !skipped && !frozen && habit.dayMet(day, todayCount)
+        else -> !skipped && !frozen && (compensated || habit.dayMet(day, todayCount))
     }
-    val exceeded = habit.goalType == GoalType.MAXIMUM && !skipped && !frozen && todayCount != null && !met
-    val doneToday = met || ((habit.goalType == GoalType.WEEKLY || habit.goalType == GoalType.MONTHLY) && todayCount != null && !skipped && !frozen)
-    val needsReminder = !habit.isPausedOn(day) && habit.isScheduledOn(day) && !skipped && !frozen &&
+    val exceeded = habit.goalType == GoalType.MAXIMUM && !skipped && !frozen && !compensated && todayCount != null && !met
+    val doneToday = met || ((habit.goalType == GoalType.WEEKLY || habit.goalType == GoalType.MONTHLY) && (todayCount != null || compensated) && !skipped && !frozen)
+    val needsReminder = !habit.isPausedOn(day) && habit.isScheduledOn(day) && !skipped && !frozen && !compensated &&
         !met && !exceeded && (todayCount == null || habit.goalType == GoalType.MINIMUM)
-    val canConfirm = habit.goalType == GoalType.MAXIMUM && todayCount == null && !skipped && !frozen
+    val canConfirm = habit.goalType == GoalType.MAXIMUM && todayCount == null && !skipped && !frozen && !compensated
 }
 
 fun Habit.progress(
@@ -72,21 +74,24 @@ fun Habit.progress(
     today: Long,
     skippedDays: Set<Long> = emptySet(),
     frozenDays: Set<Long> = emptySet(),
+    compensatedDays: Map<Long, String> = emptyMap(),
 ): Progress {
     val skipped = today in skippedDays
     val frozen = today in frozenDays
-    val count = if (skipped || frozen) null else counts[today]
+    val compensatedWith = if (skipped || frozen) "" else compensatedDays[today].orEmpty()
+    val count = if (skipped || frozen || compensatedWith.isNotBlank()) null else counts[today]
     val value = when (goalType) {
-        GoalType.WEEKLY -> (monday(today)..today).count { dayMet(it, counts[it]) }
-        GoalType.MONTHLY -> (monthStart(today)..today).count { dayMet(it, counts[it]) }
+        GoalType.WEEKLY -> (monday(today)..today).count { dayMet(it, counts[it]) || it in compensatedDays }
+        GoalType.MONTHLY -> (monthStart(today)..today).count { dayMet(it, counts[it]) || it in compensatedDays }
         else -> count ?: 0
     }
-    return Progress(this, today, count, value, skipped, frozen)
+    return Progress(this, today, count, value, skipped, frozen, compensatedWith)
 }
 
 fun List<Entry>.countsFor(habit: Habit, today: Long) =
     filter {
         it.habitId == habit.id && it.day <= today && !it.skipped && !it.frozen &&
+            it.compensatedWith.isBlank() &&
             !habit.isPausedOn(it.day) && habit.isScheduledOn(it.day)
     }.associate { it.day to it.count }
 
@@ -123,11 +128,13 @@ data class HabitStats(
     val durations: Map<Long, Int> = emptyMap(),
     val workoutNames: Map<Long, String> = emptyMap(),
     val workoutLogs: Map<Long, List<com.diaadia.app.data.ExerciseLog>> = emptyMap(),
+    val compensatedDays: Map<Long, String> = emptyMap(),
 ) {
     val percent = if (assessed == 0) null else (100.0 * successes / assessed).roundToInt()
     val lastMilestone = milestones.lastOrNull { it <= currentStreak }
     val nextMilestone = milestones.firstOrNull { it > currentStreak }
     fun countOn(day: Long) = counts[day] ?: 0
+    fun isDayMetOrCompensated(day: Long): Boolean = day in compensatedDays || progress.habit.dayMet(day, counts[day])
 }
 
 fun HabitStats.challengeStatus(today: Long): ChallengeStatus? {
@@ -138,7 +145,7 @@ fun HabitStats.challengeStatus(today: Long): ChallengeStatus? {
     var completed = 0
     if (lastEvaluated >= habit.challengeStart) {
         for (d in habit.challengeStart..lastEvaluated) {
-            if (habit.dayMet(d, counts[d])) completed++
+            if (habit.dayMet(d, counts[d]) || d in compensatedDays) completed++
         }
     }
     val remaining = (endExclusive - today).coerceAtLeast(0L).toInt()
@@ -157,29 +164,35 @@ fun computeStats(habit: Habit, entries: List<Entry>, today: Long, vacations: Lis
     val habitEntries = entries.filter { it.habitId == habit.id && it.day <= today }
     val skippedDays = habitEntries.filter { it.skipped && !vacations.paused(it.day) && !habit.isPausedOn(it.day) }.mapTo(HashSet()) { it.day }
     val frozenDays = habitEntries.filter { it.frozen && !vacations.paused(it.day) && !habit.isPausedOn(it.day) }.mapTo(HashSet()) { it.day }
+    val compensatedDays = habitEntries
+        .filter {
+            it.compensatedWith.isNotBlank() && !it.skipped && !it.frozen &&
+                !vacations.paused(it.day) && !habit.isPausedOn(it.day) && habit.isScheduledOn(it.day)
+        }
+        .associate { it.day to it.compensatedWith }
     val raw = habitEntries.countsFor(habit, today)
     val counts = raw.filterKeys { !vacations.paused(it) }
-    val tags = habitEntries.filter { it.day in counts && it.tags.isNotEmpty() }.associate { it.day to it.tags }
+    val tags = habitEntries.filter { (it.day in counts || it.day in compensatedDays) && it.tags.isNotEmpty() }.associate { it.day to it.tags }
     val notes = habitEntries.filter { it.note.isNotBlank() && !vacations.paused(it.day) }.associate { it.day to it.note }
     val subtasksDone = habitEntries.filter { it.completedSubtasks.isNotEmpty() && !vacations.paused(it.day) }
         .associate { it.day to it.completedSubtasks }
     val eventTimes = habitEntries
-        .filter { !it.skipped && !it.frozen && it.eventTimes.isNotEmpty() && !vacations.paused(it.day) }
+        .filter { !it.skipped && !it.frozen && it.compensatedWith.isBlank() && it.eventTimes.isNotEmpty() && !vacations.paused(it.day) }
         .associate { it.day to it.eventTimes.sorted() }
     val durations = habitEntries
-        .filter { !it.skipped && !it.frozen && it.durationSeconds > 0 && !vacations.paused(it.day) }
+        .filter { !it.skipped && !it.frozen && it.compensatedWith.isBlank() && it.durationSeconds > 0 && !vacations.paused(it.day) }
         .associate { it.day to it.durationSeconds }
     val workoutNames = habitEntries
-        .filter { !it.skipped && !it.frozen && it.workoutName.isNotBlank() && !vacations.paused(it.day) }
+        .filter { !it.skipped && !it.frozen && it.compensatedWith.isBlank() && it.workoutName.isNotBlank() && !vacations.paused(it.day) }
         .associate { it.day to it.workoutName }
     val workoutLogs = habitEntries
-        .filter { !it.skipped && !it.frozen && it.workoutLogs.isNotEmpty() && !vacations.paused(it.day) }
+        .filter { !it.skipped && !it.frozen && it.compensatedWith.isBlank() && it.workoutLogs.isNotEmpty() && !vacations.paused(it.day) }
         .associate { it.day to it.workoutLogs }
-    val progress = habit.progress(counts, today, skippedDays, frozenDays)
+    val progress = habit.progress(counts, today, skippedDays, frozenDays, compensatedDays)
 
     val weekly = habit.goalType == GoalType.WEEKLY
     val monthly = habit.goalType == GoalType.MONTHLY
-    val days = counts.filter { (day, count) -> habit.dayMet(day, count) }.keys
+    val days = counts.filter { (day, count) -> habit.dayMet(day, count) }.keys + compensatedDays.keys
     val wins = when {
         weekly -> days.groupingBy(::monday).eachCount().filterValues { it >= habit.target }.keys
         monthly -> days.groupingBy(::monthStart).eachCount().filterValues { it >= habit.target }.keys
@@ -188,7 +201,8 @@ fun computeStats(habit: Habit, entries: List<Entry>, today: Long, vacations: Lis
 
     var run = 0
     var best = 0
-    val first = minOf(habit.createdAt, raw.keys.minOrNull() ?: today, today)
+    val earliestActivity = listOfNotNull(raw.keys.minOrNull(), compensatedDays.keys.minOrNull()).minOrNull()
+    val first = minOf(habit.createdAt, earliestActivity ?: today, today)
     val results = mutableListOf<Boolean>()
 
     if (monthly) {
@@ -217,7 +231,7 @@ fun computeStats(habit: Habit, entries: List<Entry>, today: Long, vacations: Lis
             if (!met && (start < first || protectedDay || !habit.hasEnoughDays(start) || pausedPeriod)) continue
             run = if (met) run + 1 else 0
             best = maxOf(best, run)
-            if (habit.goalType != GoalType.MAXIMUM || start in counts) results.add(met)
+            if (habit.goalType != GoalType.MAXIMUM || start in counts || start in compensatedDays) results.add(met)
         }
     }
 
@@ -247,6 +261,7 @@ fun computeStats(habit: Habit, entries: List<Entry>, today: Long, vacations: Lis
         durations = durations,
         workoutNames = workoutNames,
         workoutLogs = workoutLogs,
+        compensatedDays = compensatedDays,
     )
 }
 
@@ -288,7 +303,7 @@ fun HabitStats.comparePeriods(periods: Periods): Comparison {
             while (m <= range.last && m < currentMonth) {
                 val end = nextMonthStart(m)
                 if (end - 1 in range) {
-                    val met = (m until end).count { habit.dayMet(it, counts[it]) } >= habit.target
+                    val met = (m until end).count { habit.dayMet(it, counts[it]) || it in compensatedDays } >= habit.target
                     val pausedPeriod = vacations.any { it.start < end && it.end >= m } ||
                         (habit.pausedFrom > 0L && habit.pausedFrom < end && habit.pausedUntil >= m)
                     if (met || (m >= first && habit.hasEnoughDays(m) && !pausedPeriod)) {
@@ -306,16 +321,16 @@ fun HabitStats.comparePeriods(periods: Periods): Comparison {
         val last = minOf(range.last, progress.day - 1) - (stride - 1)
         for (day in start..last step stride) {
             if (weekly) {
-                val met = habit.progress(counts, day + 6).met
+                val met = habit.progress(counts, day + 6, compensatedDays = compensatedDays).met
                 val pausedPeriod = vacations.any { it.start <= day + 6 && it.end >= day } ||
                     (habit.pausedFrom > 0L && habit.pausedFrom <= day + 6 && habit.pausedUntil >= day)
                 if (!met && (day < first || !habit.hasEnoughDays(day) || pausedPeriod)) continue
                 if (met) wins++
             } else {
                 if (day < first || !habit.isScheduledOn(day) || habit.isPausedOn(day) || vacations.paused(day) ||
-                    day in skippedDays || day in frozenDays || (habit.goalType == GoalType.MAXIMUM && day !in counts)
+                    day in skippedDays || day in frozenDays || (habit.goalType == GoalType.MAXIMUM && day !in counts && day !in compensatedDays)
                 ) continue
-                if (habit.dayMet(day, counts[day])) wins++
+                if (habit.dayMet(day, counts[day]) || day in compensatedDays) wins++
             }
             assessed++
         }
@@ -346,7 +361,7 @@ fun HabitStats.zeroStreak(): Int {
     if (day !in counts) day--
     var total = 0
     while (vacations.paused(day) || progress.habit.isPausedOn(day) || !progress.habit.isScheduledOn(day) ||
-        day in skippedDays || day in frozenDays || counts[day] == 0
+        day in skippedDays || day in frozenDays || day in compensatedDays || counts[day] == 0
     ) {
         if (counts[day] == 0) total++
         day--

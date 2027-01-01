@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -77,7 +77,7 @@ internal fun GlobalCalendar(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton({ month = month.minusMonths(1) }) {
-                        Icon(Icons.Default.KeyboardArrowLeft, "Mes anterior")
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Mes anterior")
                     }
                     Text(
                         month.format(globalMonthFormat).replaceFirstChar { it.uppercase() },
@@ -87,7 +87,7 @@ internal fun GlobalCalendar(
                         fontWeight = FontWeight.Bold,
                     )
                     IconButton({ month = month.plusMonths(1) }, enabled = month < currentMonth) {
-                        Icon(Icons.Default.KeyboardArrowRight, "Mes siguiente")
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Mes siguiente")
                     }
                 }
                 Row {
@@ -362,6 +362,7 @@ private fun GlobalHabitRow(item: GlobalDayHabit, day: Long, onClick: () -> Unit)
     val target = habit.targetOn(day)
     val status = when {
         item.paused -> "Descanso"
+        item.compensatedWith.isNotBlank() -> "Compensado · ${item.compensatedWith}"
         item.count == null -> "Sin registro"
         habit.goalType == GoalType.WEEKLY -> quantity(item.count, habit.unit)
         habit.goalType == GoalType.MAXIMUM && item.count == 0 -> "0 confirmado"

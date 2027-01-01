@@ -32,6 +32,8 @@ data class EntryChange(
     val afterWorkoutName: String = beforeWorkoutName,
     val beforeWorkoutLogs: List<ExerciseLog> = emptyList(),
     val afterWorkoutLogs: List<ExerciseLog> = beforeWorkoutLogs,
+    val beforeCompensatedWith: String = "",
+    val afterCompensatedWith: String = beforeCompensatedWith,
 ) {
     fun reversed() = EntryChange(
         habit, day, after, before,
@@ -44,6 +46,7 @@ data class EntryChange(
         afterDurationSeconds, beforeDurationSeconds,
         afterWorkoutName, beforeWorkoutName,
         afterWorkoutLogs, beforeWorkoutLogs,
+        afterCompensatedWith, beforeCompensatedWith,
     )
 }
 
@@ -160,6 +163,13 @@ class HabitRepository private constructor(context: Context) {
                 db.execSQL("ALTER TABLE Template ADD COLUMN extraConfig TEXT NOT NULL DEFAULT ''")
             }
         })
+        .addMigrations(object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Entry ADD COLUMN compensatedWith TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE JournalEntry ADD COLUMN people TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE JournalEntry ADD COLUMN activities TEXT NOT NULL DEFAULT ''")
+            }
+        })
         .build()
     private val dao = db.dao()
 
@@ -197,8 +207,46 @@ class HabitRepository private constructor(context: Context) {
 
     suspend fun saveJournal(entry: JournalEntry) {
         require(entry.day <= LocalDate.now().toEpochDay())
-        require(entry.mood != null || entry.note.isNotBlank())
-        dao.saveJournal(entry.copy(note = entry.note.trim()))
+        val cleanNote = entry.note.trim()
+        val cleanPeople = normalizeTags(entry.people)
+        val cleanActivities = normalizeTags(entry.activities)
+        require(entry.mood != null || cleanNote.isNotBlank() || cleanPeople.isNotEmpty() || cleanActivities.isNotEmpty())
+        dao.saveJournal(
+            entry.copy(
+                note = cleanNote,
+                people = cleanPeople,
+                activities = cleanActivities,
+            )
+        )
+    }
+
+    suspend fun updateJournalQuick(
+        day: Long,
+        addPeople: List<String> = emptyList(),
+        removePerson: String? = null,
+        addActivities: List<String> = emptyList(),
+        removeActivity: String? = null,
+    ) = db.withTransaction {
+        require(day <= LocalDate.now().toEpochDay())
+        val current = dao.journal(day) ?: JournalEntry(day = day)
+        var people = current.people
+        if (addPeople.isNotEmpty()) {
+            people = normalizeTags(people + addPeople)
+        }
+        if (!removePerson.isNullOrBlank()) {
+            val target = normalizeTag(removePerson).lowercase()
+            people = people.filterNot { it.lowercase() == target }
+        }
+        var activities = current.activities
+        if (addActivities.isNotEmpty()) {
+            activities = normalizeTags(activities + addActivities)
+        }
+        if (!removeActivity.isNullOrBlank()) {
+            val target = normalizeTag(removeActivity).lowercase()
+            activities = activities.filterNot { it.lowercase() == target }
+        }
+        val next = current.copy(people = people, activities = activities)
+        if (next.hasContent) dao.saveJournal(next) else dao.deleteJournal(day)
     }
 
     suspend fun deleteJournal(day: Long) = dao.deleteJournal(day)
@@ -246,8 +294,57 @@ class HabitRepository private constructor(context: Context) {
             afterSubtasks = emptyList(),
             beforeTimes = existing?.eventTimes.orEmpty(),
             afterTimes = emptyList(),
+            beforeCompensatedWith = existing?.compensatedWith.orEmpty(),
+            afterCompensatedWith = "",
         )
         write(edit)
+        edit
+    }
+
+    suspend fun compensateDay(
+        habitId: Long,
+        day: Long,
+        activity: String,
+        note: String = "",
+        alsoLogInJournal: Boolean = true,
+    ): EntryChange? = db.withTransaction {
+        if (dao.vacations().paused(day)) return@withTransaction null
+        val habit = dao.habit(habitId) ?: return@withTransaction null
+        if (habit.archived || habit.isPausedOn(day) || !habit.isScheduledOn(day)) return@withTransaction null
+        val cleanActivity = normalizeTag(activity)
+        val existing = dao.entry(habitId, day)
+        val edit = EntryChange(
+            habit = habit,
+            day = day,
+            before = existing?.count,
+            after = if (cleanActivity.isNotEmpty()) 0 else null,
+            beforeTags = existing?.tags.orEmpty(),
+            afterTags = if (cleanActivity.isNotEmpty()) existing?.tags.orEmpty() else emptyList(),
+            beforeSkipped = existing?.skipped ?: false,
+            afterSkipped = false,
+            beforeFrozen = existing?.frozen ?: false,
+            afterFrozen = false,
+            beforeNote = existing?.note.orEmpty(),
+            afterNote = if (cleanActivity.isNotEmpty()) note.trim().ifEmpty { existing?.note.orEmpty() } else "",
+            beforeSubtasks = existing?.completedSubtasks.orEmpty(),
+            afterSubtasks = emptyList(),
+            beforeTimes = existing?.eventTimes.orEmpty(),
+            afterTimes = emptyList(),
+            beforeDurationSeconds = existing?.durationSeconds ?: 0,
+            afterDurationSeconds = 0,
+            beforeWorkoutName = existing?.workoutName.orEmpty(),
+            afterWorkoutName = "",
+            beforeWorkoutLogs = existing?.workoutLogs.orEmpty(),
+            afterWorkoutLogs = emptyList(),
+            beforeCompensatedWith = existing?.compensatedWith.orEmpty(),
+            afterCompensatedWith = cleanActivity,
+        )
+        write(edit)
+        if (cleanActivity.isNotEmpty() && alsoLogInJournal && day <= LocalDate.now().toEpochDay()) {
+            val currentJournal = dao.journal(day) ?: JournalEntry(day = day)
+            val merged = normalizeTags(currentJournal.activities + cleanActivity)
+            dao.saveJournal(currentJournal.copy(activities = merged))
+        }
         edit
     }
 
@@ -273,6 +370,8 @@ class HabitRepository private constructor(context: Context) {
             afterSubtasks = emptyList(),
             beforeTimes = existing?.eventTimes.orEmpty(),
             afterTimes = emptyList(),
+            beforeCompensatedWith = existing?.compensatedWith.orEmpty(),
+            afterCompensatedWith = "",
         )
         write(edit)
         edit
@@ -310,6 +409,8 @@ class HabitRepository private constructor(context: Context) {
             afterSubtasks = nextSubs,
             beforeTimes = existing?.eventTimes.orEmpty(),
             afterTimes = if (nextCount == null) emptyList() else existing?.eventTimes.orEmpty(),
+            beforeCompensatedWith = existing?.compensatedWith.orEmpty(),
+            afterCompensatedWith = "",
         )
         write(edit)
         edit
@@ -326,11 +427,12 @@ class HabitRepository private constructor(context: Context) {
         val habit = dao.habit(habitId) ?: return@withTransaction null
         if (habit.archived || habit.isPausedOn(day) || !habit.isScheduledOn(day)) return@withTransaction null
         val existing = dao.entry(habitId, day)
-        val baseCount = if (existing?.skipped == true || existing?.frozen == true) 0 else existing?.count ?: 0
+        val nonReal = existing?.skipped == true || existing?.frozen == true || !existing?.compensatedWith.isNullOrBlank()
+        val baseCount = if (nonReal) 0 else existing?.count ?: 0
         val add = (amount ?: habit.effectiveStep).coerceAtLeast(1)
         val nextCount = (baseCount.toLong() + add.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val beforeTimes = existing?.eventTimes.orEmpty()
-        val baseTimes = if (existing?.skipped == true || existing?.frozen == true) emptyList() else beforeTimes
+        val baseTimes = if (nonReal) emptyList() else beforeTimes
         val nextTimes = (baseTimes + minuteOfDay).sorted()
         val edit = EntryChange(
             habit = habit,
@@ -349,6 +451,8 @@ class HabitRepository private constructor(context: Context) {
             afterSubtasks = existing?.completedSubtasks.orEmpty(),
             beforeTimes = beforeTimes,
             afterTimes = nextTimes,
+            beforeCompensatedWith = existing?.compensatedWith.orEmpty(),
+            afterCompensatedWith = "",
         )
         write(edit)
         edit
@@ -378,6 +482,8 @@ class HabitRepository private constructor(context: Context) {
             afterSubtasks = existing.completedSubtasks,
             beforeTimes = existing.eventTimes,
             afterTimes = nextTimes,
+            beforeCompensatedWith = existing.compensatedWith,
+            afterCompensatedWith = existing.compensatedWith,
         )
         write(edit)
         edit
@@ -412,6 +518,8 @@ class HabitRepository private constructor(context: Context) {
             afterSubtasks = if (nextCount == null) emptyList() else existing.completedSubtasks,
             beforeTimes = existing.eventTimes,
             afterTimes = if (nextCount == null) emptyList() else nextTimes,
+            beforeCompensatedWith = existing.compensatedWith,
+            afterCompensatedWith = "",
         )
         write(edit)
         edit
@@ -474,6 +582,8 @@ class HabitRepository private constructor(context: Context) {
             afterWorkoutName = existing?.workoutName.orEmpty(),
             beforeWorkoutLogs = existing?.workoutLogs.orEmpty(),
             afterWorkoutLogs = existing?.workoutLogs.orEmpty(),
+            beforeCompensatedWith = existing?.compensatedWith.orEmpty(),
+            afterCompensatedWith = "",
         )
         write(edit)
         edit
@@ -516,6 +626,8 @@ class HabitRepository private constructor(context: Context) {
             afterWorkoutName = workoutName.trim(),
             beforeWorkoutLogs = existing?.workoutLogs.orEmpty(),
             afterWorkoutLogs = logs,
+            beforeCompensatedWith = existing?.compensatedWith.orEmpty(),
+            afterCompensatedWith = "",
         )
         write(edit)
         edit
@@ -537,12 +649,13 @@ class HabitRepository private constructor(context: Context) {
         val habit = dao.habit(habitId) ?: return@withTransaction null
         if (habit.archived || habit.isPausedOn(day) || !habit.isScheduledOn(day)) return@withTransaction null
         val existing = dao.entry(habitId, day)
-        val count = if (existing?.skipped == true || existing?.frozen == true) null else existing?.count
+        val nonReal = existing?.skipped == true || existing?.frozen == true || !existing?.compensatedWith.isNullOrBlank()
+        val count = if (nonReal) null else existing?.count
         val tags = existing?.tags.orEmpty()
         val note = existing?.note.orEmpty()
         val subs = existing?.completedSubtasks.orEmpty()
         val beforeTimes = existing?.eventTimes.orEmpty()
-        val activeTimes = if (existing?.skipped == true || existing?.frozen == true) emptyList() else beforeTimes
+        val activeTimes = if (nonReal) emptyList() else beforeTimes
         val next = when {
             delta == 0 && habit.goalType == GoalType.MAXIMUM && count == null -> 0
             delta == 0 -> count
@@ -550,7 +663,7 @@ class HabitRepository private constructor(context: Context) {
             delta > 0 && (count ?: 0).toLong() + delta.toLong() >= Int.MAX_VALUE -> Int.MAX_VALUE
             else -> (count ?: 0) + delta
         }
-        if (next == existing?.count && existing?.skipped != true && existing?.frozen != true) return@withTransaction null
+        if (next == existing?.count && !nonReal) return@withTransaction null
         val today = LocalDate.now().toEpochDay()
         val nextTimes = when {
             next == null || next == 0 -> emptyList()
@@ -587,6 +700,8 @@ class HabitRepository private constructor(context: Context) {
             afterWorkoutName = if (next == null) "" else existing?.workoutName.orEmpty(),
             beforeWorkoutLogs = existing?.workoutLogs.orEmpty(),
             afterWorkoutLogs = if (next == null) emptyList() else existing?.workoutLogs.orEmpty(),
+            beforeCompensatedWith = existing?.compensatedWith.orEmpty(),
+            afterCompensatedWith = "",
         )
         write(edit)
         edit
@@ -606,14 +721,15 @@ class HabitRepository private constructor(context: Context) {
             current?.eventTimes.orEmpty() != edit.beforeTimes ||
             (current?.durationSeconds ?: 0) != edit.beforeDurationSeconds ||
             current?.workoutName.orEmpty() != edit.beforeWorkoutName ||
-            current?.workoutLogs.orEmpty() != edit.beforeWorkoutLogs
+            current?.workoutLogs.orEmpty() != edit.beforeWorkoutLogs ||
+            current?.compensatedWith.orEmpty() != edit.beforeCompensatedWith
         ) return@withTransaction false
         write(edit)
         true
     }
 
     private suspend fun write(edit: EntryChange) {
-        if (edit.after == null && !edit.afterSkipped && !edit.afterFrozen) {
+        if (edit.after == null && !edit.afterSkipped && !edit.afterFrozen && edit.afterCompensatedWith.isBlank()) {
             dao.deleteEntry(edit.habit.id, edit.day)
         } else {
             dao.upsert(
@@ -630,6 +746,7 @@ class HabitRepository private constructor(context: Context) {
                     durationSeconds = edit.afterDurationSeconds.coerceAtLeast(0),
                     workoutName = edit.afterWorkoutName.trim().take(48),
                     workoutLogs = edit.afterWorkoutLogs,
+                    compensatedWith = normalizeTag(edit.afterCompensatedWith),
                 )
             )
         }

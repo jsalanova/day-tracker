@@ -524,20 +524,22 @@ internal fun EditScreen(vm: HabitViewModel, id: Long?, onDone: () -> Unit, onBac
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // 1. Enhanced Live Preview Card (shows goal, D&D attribute, frequency & reminder!)
-                HabitPreviewCard(
-                    name = name.ifBlank { "Tu hábito" },
-                    emoji = emoji.ifBlank { "✅" },
-                    color = color,
-                    subtitle = type.description(currentGoal, if (daily) unit.trim() else "", effectiveScale),
-                    mode = mode,
-                    timeOfDay = timeOfDay,
-                    cue = cue,
-                    rpgAttribute = previewResolvedAttr,
-                    frequencyLabel = frequencySummary,
-                    reminderLabel = if (reminderMinutes in 0..1439) formatMinuteOfDay(reminderMinutes) else "",
-                    onPickIcon = { showIconPicker = true },
-                )
+                // 1. Live Preview Card — appears once the user types a name, picks a template, or edits an existing habit
+                AnimatedVisibility(visible = existing != null || name.isNotBlank() || appliedTemplateOnce) {
+                    HabitPreviewCard(
+                        name = name.ifBlank { "Tu hábito" },
+                        emoji = emoji.ifBlank { "✅" },
+                        color = color,
+                        subtitle = type.description(currentGoal, if (daily) unit.trim() else "", effectiveScale),
+                        mode = mode,
+                        timeOfDay = timeOfDay,
+                        cue = cue,
+                        rpgAttribute = previewResolvedAttr,
+                        frequencyLabel = frequencySummary,
+                        reminderLabel = if (reminderMinutes in 0..1439) formatMinuteOfDay(reminderMinutes) else "",
+                        onPickIcon = { showIconPicker = true },
+                    )
+                }
 
                 // 2. Smart Templates (only on creation)
                 if (existing == null) {

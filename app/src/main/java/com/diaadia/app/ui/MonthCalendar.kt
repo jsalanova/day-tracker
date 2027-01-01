@@ -2,6 +2,10 @@ package com.diaadia.app.ui
 
 import com.diaadia.app.data.paused
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,11 +13,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,6 +29,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -67,7 +75,7 @@ fun MonthCalendar(
         Column(Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ month = month.minusMonths(1) }) {
-                    Icon(Icons.Default.KeyboardArrowLeft, "Mes anterior")
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Mes anterior")
                 }
                 Text(
                     month.format(monthFormat).replaceFirstChar { it.uppercase() },
@@ -76,7 +84,7 @@ fun MonthCalendar(
                     fontWeight = FontWeight.Bold,
                 )
                 IconButton({ month = month.plusMonths(1) }, enabled = month < current) {
-                    Icon(Icons.Default.KeyboardArrowRight, "Mes siguiente")
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Mes siguiente")
                 }
             }
             Row {
@@ -102,6 +110,7 @@ fun MonthCalendar(
                             val count = stats.counts[day]
                             val skipped = day in stats.skippedDays
                             val frozen = day in stats.frozenDays
+                            val compensated = stats.compensatedDays[day].orEmpty()
                             val note = stats.notes[day].orEmpty()
                             val subtasks = stats.subtasksDone[day].orEmpty()
                             val dayTimes = stats.eventTimes[day].orEmpty()
@@ -109,6 +118,7 @@ fun MonthCalendar(
                             val reduction = habit.goalType == GoalType.MAXIMUM
                             val fill = when {
                                 frozen -> colors.tertiaryContainer
+                                compensated.isNotBlank() -> colors.tertiaryContainer
                                 skipped -> colors.surfaceVariant
                                 reduction && count != null -> habit.limitState(day, count).tint()
                                 done -> accent
@@ -117,7 +127,7 @@ fun MonthCalendar(
                             }
                             val ink = when {
                                 day > today -> colors.onSurface.copy(alpha = 0.3f)
-                                frozen -> colors.onTertiaryContainer
+                                frozen || compensated.isNotBlank() -> colors.onTertiaryContainer
                                 skipped -> colors.onSurfaceVariant
                                 reduction && count != null -> Color.White
                                 done -> if (accent.luminance() < 0.18f) Color.White else Color.Black
@@ -151,10 +161,19 @@ fun MonthCalendar(
                                         afterWorkoutName = stats.workoutNames[day].orEmpty(),
                                         beforeWorkoutLogs = stats.workoutLogs[day].orEmpty(),
                                         afterWorkoutLogs = stats.workoutLogs[day].orEmpty(),
+                                        beforeCompensatedWith = compensated,
+                                        afterCompensatedWith = compensated,
                                     )
                                 }.semantics {
                                     val ctx = if (dayTags.isEmpty()) "" else " · ${dayTags.joinToString(", ")}"
-                                    contentDescription = "${date.format(dateFormat)}: ${count ?: if (skipped) "saltado" else if (frozen) "escudo" else "sin registro"}$ctx"
+                                    contentDescription = "${date.format(dateFormat)}: ${
+                                        count ?: when {
+                                            compensated.isNotBlank() -> "compensado con $compensated"
+                                            skipped -> "saltado"
+                                            frozen -> "escudo"
+                                            else -> "sin registro"
+                                        }
+                                    }$ctx"
                                 },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -175,6 +194,13 @@ fun MonthCalendar(
                                     Text("⏸", Modifier.align(Alignment.BottomEnd), style = MaterialTheme.typography.labelSmall)
                                 } else if (frozen) {
                                     Text("🛡", Modifier.align(Alignment.BottomEnd), style = MaterialTheme.typography.labelSmall)
+                                } else if (compensated.isNotBlank()) {
+                                    Icon(
+                                        Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.align(Alignment.BottomEnd).size(13.dp),
+                                        tint = colors.onTertiaryContainer,
+                                    )
                                 } else if (skipped) {
                                     Text("⏭", Modifier.align(Alignment.BottomEnd), style = MaterialTheme.typography.labelSmall)
                                 } else if (LocalAppearance.current.hearts && mark != DayMark.NEUTRAL) {
@@ -192,7 +218,7 @@ fun MonthCalendar(
             if (habit.goalType == GoalType.MAXIMUM) ReductionLegend()
             if (!habit.archived) {
                 Text(
-                    "Toca un día para registrar, añadir nota, saltar o usar un escudo.",
+                    "Toca un día para registrar, compensar, añadir nota, saltar o usar un escudo.",
                     Modifier.padding(8.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -209,7 +235,7 @@ fun MonthCalendar(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun DayEditor(
     edit: EntryChange,
@@ -226,10 +252,13 @@ internal fun DayEditor(
     var customTag by remember(edit) { mutableStateOf("") }
     var note by remember(edit) { mutableStateOf(edit.beforeNote) }
     var selectedTimes by remember(edit) { mutableStateOf(edit.beforeTimes) }
+    var compensateMode by remember(edit) { mutableStateOf(edit.beforeCompensatedWith.isNotBlank()) }
+    var compActivity by remember(edit) { mutableStateOf(edit.beforeCompensatedWith) }
+    val compSuggestions = remember(edit.habit.id) { suggestedCompensations(edit.habit).take(6) }
     val count = if (scale > 1) parseScaled(input, scale) else input.toIntOrNull()
     val valid = count != null && count >= min
     val changed = count != edit.before || selectedTags != edit.beforeTags || note.trim() != edit.beforeNote ||
-        selectedTimes != edit.beforeTimes || edit.beforeSkipped || edit.beforeFrozen
+        selectedTimes != edit.beforeTimes || edit.beforeSkipped || edit.beforeFrozen || edit.beforeCompensatedWith.isNotBlank()
     val options = remember(selectedTags, suggestions) {
         val seen = HashSet<String>()
         (selectedTags + suggestions).filter { seen.add(it.lowercase()) }
@@ -250,163 +279,288 @@ internal fun DayEditor(
         onDismissRequest = dismiss,
         title = { Text(LocalDate.ofEpochDay(edit.day).format(dateFormat)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("${edit.habit.name} · ${edit.habit.description(edit.day)}")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ input = formatScaled((requireNotNull(count) - step).coerceAtLeast(min), scale) }, enabled = count != null && count > min) {
-                        Text("−", style = MaterialTheme.typography.titleLarge)
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "${edit.habit.name} · ${edit.habit.description(edit.day)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = !compensateMode,
+                        onClick = { compensateMode = false },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        icon = {},
+                        label = { Text("Registrar", maxLines = 1, softWrap = false) },
+                    )
+                    SegmentedButton(
+                        selected = compensateMode,
+                        onClick = { compensateMode = true },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        icon = {},
+                        label = { Text("Compensar", maxLines = 1, softWrap = false) },
+                    )
+                }
+
+                val reduceMotion = rememberReduceMotion()
+                AnimatedContent(
+                    targetState = compensateMode,
+                    transitionSpec = {
+                        sharedAxisXTransform(forward = targetState, reduceMotion = reduceMotion)
+                    },
+                    modifier = if (reduceMotion) Modifier else Modifier.animateContentSize(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)),
+                    label = "DayEditorMode",
+                ) { inCompensateMode ->
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (!inCompensateMode) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({ input = formatScaled((requireNotNull(count) - step).coerceAtLeast(min), scale) }, enabled = count != null && count > min) {
+                            Text("−", style = MaterialTheme.typography.titleLarge)
+                        }
+                        OutlinedTextField(
+                            input,
+                            { raw -> if (raw.all { it.isDigit() || (scale > 1 && (it == ',' || it == '.')) }) input = raw },
+                            modifier = Modifier.weight(1f),
+                            label = { Text(edit.habit.unit.ifBlank { "Cantidad" }) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = if (scale > 1) KeyboardType.Decimal else KeyboardType.Number),
+                            isError = !valid,
+                        )
+                        IconButton({ input = formatScaled(requireNotNull(count) + step, scale) }, enabled = count != null && count <= Int.MAX_VALUE - step) {
+                            Text("+", style = MaterialTheme.typography.titleLarge)
+                        }
+                    }
+                    if (!valid) Text("Introduce un número entero desde $min.", color = MaterialTheme.colorScheme.error)
+                    if (min == 0) Text("Guardar 0 confirma el día. Sin registro, no se evalúa.", style = MaterialTheme.typography.bodySmall)
+                    if (edit.day < edit.habit.createdAt) {
+                        Text(
+                            "El historial se calcula desde el primer registro si es anterior a la creación del hábito.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                     OutlinedTextField(
-                        input,
-                        { raw -> if (raw.all { it.isDigit() || (scale > 1 && (it == ',' || it == '.')) }) input = raw },
-                        modifier = Modifier.weight(1f),
-                        label = { Text(edit.habit.unit.ifBlank { "Cantidad" }) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = if (scale > 1) KeyboardType.Decimal else KeyboardType.Number),
-                        isError = !valid,
+                        value = note,
+                        onValueChange = { if (it.length <= 240) note = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Mini-nota (opcional)") },
+                        placeholder = { Text("¿Cómo fue este día?") },
+                        maxLines = 3,
                     )
-                    IconButton({ input = formatScaled(requireNotNull(count) + step, scale) }, enabled = count != null && count <= Int.MAX_VALUE - step) {
-                        Text("+", style = MaterialTheme.typography.titleLarge)
+                    if (edit.habit.tracksEventTimes || selectedTimes.isNotEmpty()) {
+                        HorizontalDivider()
+                        val timeStep = edit.habit.effectiveStep
+                        DayTimesEditorSection(
+                            times = selectedTimes,
+                            isToday = edit.day == LocalDate.now().toEpochDay(),
+                            onTimesChange = { nextTimes ->
+                                val prevSize = selectedTimes.size
+                                selectedTimes = nextTimes
+                                val cur = input.toIntOrNull() ?: 0
+                                if (nextTimes.size > prevSize) {
+                                    val expected = if (prevSize == 0 && edit.before == null) nextTimes.size * timeStep else cur + (nextTimes.size - prevSize) * timeStep
+                                    input = expected.coerceAtLeast(nextTimes.size).toString()
+                                } else if (nextTimes.size < prevSize && cur > min) {
+                                    input = (cur - (prevSize - nextTimes.size) * timeStep).coerceAtLeast(nextTimes.size.coerceAtLeast(min)).toString()
+                                }
+                            },
+                        )
                     }
-                }
-                if (!valid) Text("Introduce un número entero desde $min.", color = MaterialTheme.colorScheme.error)
-                if (min == 0) Text("Guardar 0 confirma el día. Sin registro, no se evalúa.", style = MaterialTheme.typography.bodySmall)
-                if (edit.day < edit.habit.createdAt) {
-                    Text(
-                        "El historial se calcula desde el primer registro si es anterior a la creación del hábito.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { if (it.length <= 240) note = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Mini-nota (opcional)") },
-                    placeholder = { Text("¿Cómo fue este día?") },
-                    maxLines = 3,
-                )
-                if (edit.habit.tracksEventTimes || selectedTimes.isNotEmpty()) {
-                    HorizontalDivider()
-                    val step = edit.habit.effectiveStep
-                    DayTimesEditorSection(
-                        times = selectedTimes,
-                        isToday = edit.day == LocalDate.now().toEpochDay(),
-                        onTimesChange = { nextTimes ->
-                            val prevSize = selectedTimes.size
-                            selectedTimes = nextTimes
-                            val cur = input.toIntOrNull() ?: 0
-                            if (nextTimes.size > prevSize) {
-                                val expected = if (prevSize == 0 && edit.before == null) nextTimes.size * step else cur + (nextTimes.size - prevSize) * step
-                                input = expected.coerceAtLeast(nextTimes.size).toString()
-                            } else if (nextTimes.size < prevSize && cur > min) {
-                                input = (cur - (prevSize - nextTimes.size) * step).coerceAtLeast(nextTimes.size.coerceAtLeast(min)).toString()
-                            }
-                        },
-                    )
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            val nextSkip = !edit.beforeSkipped
-                            save(
-                                edit.copy(
-                                    after = if (nextSkip) null else edit.before,
-                                    afterSkipped = nextSkip,
-                                    afterFrozen = false,
-                                    afterNote = note.trim(),
-                                    afterTags = selectedTags,
-                                    afterTimes = emptyList(),
-                                )
-                            )
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(if (edit.beforeSkipped) "Quitar salto" else "⏭ Saltar día")
-                    }
-                    if (!edit.beforeFrozen && !edit.beforeSkipped && !edit.habit.dayMet(edit.day, edit.before) && shieldsAvailable > 0) {
-                        FilledTonalButton(
+                        OutlinedButton(
                             onClick = {
+                                val nextSkip = !edit.beforeSkipped
                                 save(
                                     edit.copy(
-                                        after = null,
-                                        afterSkipped = false,
-                                        afterFrozen = true,
+                                        after = if (nextSkip) null else edit.before,
+                                        afterSkipped = nextSkip,
+                                        afterFrozen = false,
                                         afterNote = note.trim(),
                                         afterTags = selectedTags,
                                         afterTimes = emptyList(),
+                                        afterCompensatedWith = "",
                                     )
                                 )
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
-                            Text("🛡️ Usar escudo ($shieldsAvailable)")
+                            Text(if (edit.beforeSkipped) "Quitar salto" else "⏭ Saltar día")
+                        }
+                        if (!edit.beforeFrozen && !edit.beforeSkipped && !edit.habit.dayMet(edit.day, edit.before) && shieldsAvailable > 0) {
+                            FilledTonalButton(
+                                onClick = {
+                                    save(
+                                        edit.copy(
+                                            after = null,
+                                            afterSkipped = false,
+                                            afterFrozen = true,
+                                            afterNote = note.trim(),
+                                            afterTags = selectedTags,
+                                            afterTimes = emptyList(),
+                                            afterCompensatedWith = "",
+                                        )
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("🛡️ Usar escudo ($shieldsAvailable)")
+                            }
                         }
                     }
-                }
-                HorizontalDivider()
-                Text("Contexto (opcional)", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    options.forEach { tag ->
-                        val active = selectedTags.any { it.equals(tag, ignoreCase = true) }
-                        FilterChip(
-                            selected = active,
-                            onClick = { toggle(tag) },
-                            enabled = active || selectedTags.size < MAX_TAGS_PER_ENTRY,
-                            label = { Text(tag) },
+                    HorizontalDivider()
+                    Text("Contexto (opcional)", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        options.forEach { tag ->
+                            val active = selectedTags.any { it.equals(tag, ignoreCase = true) }
+                            FilterChip(
+                                selected = active,
+                                onClick = { toggle(tag) },
+                                enabled = active || selectedTags.size < MAX_TAGS_PER_ENTRY,
+                                label = { Text(tag) },
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = customTag,
+                            onValueChange = { if (it.length <= MAX_TAG_LENGTH) customTag = it.replace('\n', ' ') },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Nueva etiqueta") },
+                            placeholder = { Text("Ej. Con amigos, Paseo") },
+                            singleLine = true,
                         )
+                        TextButton(
+                            onClick = ::addCustom,
+                            enabled = normalizeTag(customTag).isNotEmpty() && selectedTags.size < MAX_TAGS_PER_ENTRY,
+                        ) { Text("Añadir") }
+                    }
+                    if (selectedTags.size >= MAX_TAGS_PER_ENTRY) {
+                        Text("Máximo $MAX_TAGS_PER_ENTRY etiquetas por día.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (edit.before != null || edit.beforeSkipped || edit.beforeFrozen || edit.beforeCompensatedWith.isNotBlank()) {
+                        TextButton({
+                            save(
+                                edit.copy(
+                                    after = null,
+                                    afterTags = emptyList(),
+                                    afterSkipped = false,
+                                    afterFrozen = false,
+                                    afterNote = "",
+                                    afterSubtasks = emptyList(),
+                                    afterTimes = emptyList(),
+                                    afterCompensatedWith = "",
+                                )
+                            )
+                        }) { Text("Quitar registro") }
+                    }
+                } else {
+                    Text(
+                        "Mantiene tu racha ese día sin alterar las métricas de ${edit.habit.name}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        compSuggestions.forEach { option ->
+                            FilterChip(
+                                selected = compActivity.equals(option, ignoreCase = true),
+                                onClick = { compActivity = option },
+                                label = { Text(option) },
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = compActivity,
+                        onValueChange = { if (it.length <= MAX_TAG_LENGTH) compActivity = it.replace('\n', ' ') },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Actividad sustituta") },
+                        placeholder = { Text("Ej. Pádel, Caminata, Bici") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                val clean = normalizeTag(compActivity)
+                                if (clean.isNotEmpty()) {
+                                    save(
+                                        edit.copy(
+                                            after = 0,
+                                            afterSkipped = false,
+                                            afterFrozen = false,
+                                            afterNote = note.trim(),
+                                            afterTags = selectedTags,
+                                            afterTimes = emptyList(),
+                                            afterCompensatedWith = clean,
+                                        )
+                                    )
+                                }
+                            },
+                        ),
+                    )
+                    if (edit.beforeCompensatedWith.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                save(
+                                    edit.copy(
+                                        after = null,
+                                        afterTags = emptyList(),
+                                        afterSkipped = false,
+                                        afterFrozen = false,
+                                        afterNote = "",
+                                        afterSubtasks = emptyList(),
+                                        afterTimes = emptyList(),
+                                        afterCompensatedWith = "",
+                                    )
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                        ) { Text("Quitar compensación", color = MaterialTheme.colorScheme.error) }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = customTag,
-                        onValueChange = { if (it.length <= MAX_TAG_LENGTH) customTag = it.replace('\n', ' ') },
-                        modifier = Modifier.weight(1f),
-                        label = { Text("Nueva etiqueta") },
-                        placeholder = { Text("Ej. Con amigos, Paseo") },
-                        singleLine = true,
-                    )
-                    TextButton(
-                        onClick = ::addCustom,
-                        enabled = normalizeTag(customTag).isNotEmpty() && selectedTags.size < MAX_TAGS_PER_ENTRY,
-                    ) { Text("Añadir") }
-                }
-                if (selectedTags.size >= MAX_TAGS_PER_ENTRY) {
-                    Text("Máximo $MAX_TAGS_PER_ENTRY etiquetas por día.", style = MaterialTheme.typography.bodySmall)
-                }
-                if (edit.before != null || edit.beforeSkipped || edit.beforeFrozen) {
-                    TextButton({
-                        save(
-                            edit.copy(
-                                after = null,
-                                afterTags = emptyList(),
-                                afterSkipped = false,
-                                afterFrozen = false,
-                                afterNote = "",
-                                afterSubtasks = emptyList(),
-                                afterTimes = emptyList(),
-                            )
-                        )
-                    }) { Text("Quitar registro") }
+                    }
                 }
             }
         },
         confirmButton = {
-            Button({
-                save(
-                    edit.copy(
-                        after = count,
-                        afterTags = if (count == null) emptyList() else selectedTags,
-                        afterSkipped = false,
-                        afterFrozen = false,
-                        afterNote = note.trim(),
-                        afterTimes = if (count == null || count == 0) emptyList() else selectedTimes,
+            if (compensateMode) {
+                Button(
+                    onClick = {
+                        save(
+                            edit.copy(
+                                after = 0,
+                                afterSkipped = false,
+                                afterFrozen = false,
+                                afterNote = note.trim(),
+                                afterTags = selectedTags,
+                                afterTimes = emptyList(),
+                                afterCompensatedWith = normalizeTag(compActivity),
+                            )
+                        )
+                    },
+                    enabled = normalizeTag(compActivity).isNotEmpty(),
+                ) { Text("Compensar") }
+            } else {
+                Button({
+                    save(
+                        edit.copy(
+                            after = count,
+                            afterTags = if (count == null) emptyList() else selectedTags,
+                            afterSkipped = false,
+                            afterFrozen = false,
+                            afterNote = note.trim(),
+                            afterTimes = if (count == null || count == 0) emptyList() else selectedTimes,
+                            afterCompensatedWith = "",
+                        )
                     )
-                )
-            }, enabled = valid && changed) {
-                Text(if (count == 0 && edit.before == null) "Confirmar 0" else "Guardar")
+                }, enabled = valid && changed) {
+                    Text(if (count == 0 && edit.before == null) "Confirmar 0" else "Guardar")
+                }
             }
         },
         dismissButton = { TextButton(dismiss) { Text("Cancelar") } },

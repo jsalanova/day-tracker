@@ -308,4 +308,38 @@ class BackupTest {
             db.close()
         }
     }
+
+    @Test
+    fun lifeLogFormat17PreservesCompensationsPeopleAndActivities() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val dao = db.dao()
+            val today = 20_500L
+            val hid = dao.insert(Habit(name = "Correr", emoji = "🏃", color = 42L, createdAt = today - 5))
+            dao.upsert(Entry(habitId = hid, day = today, count = 0, compensatedWith = "Pádel"))
+            dao.saveJournal(
+                JournalEntry(
+                    day = today,
+                    mood = null,
+                    note = "",
+                    people = listOf("Sebas", "Laura"),
+                    activities = listOf("Pádel", "Cine"),
+                )
+            )
+
+            val payload = db.backup(BackupAppearance("rose", false))
+            dao.delete(hid)
+            dao.deleteJournal(today)
+
+            db.restoreBackup(payload, setOf("rose"))
+            val restoredEntry = dao.entry(hid, today)
+            assertEquals("Pádel", restoredEntry?.compensatedWith)
+            val restoredJournal = dao.journal(today)
+            assertEquals(listOf("Sebas", "Laura"), restoredJournal?.people)
+            assertEquals(listOf("Pádel", "Cine"), restoredJournal?.activities)
+        } finally {
+            db.close()
+        }
+    }
 }

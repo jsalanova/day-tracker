@@ -308,17 +308,12 @@ fun AppearanceSettings() {
                     PalettePreview(
                         palette = palette,
                         selected = current.palette == palette,
-                        modifier = Modifier.width(138.dp).height(64.dp),
+                        modifier = Modifier.width(164.dp).height(64.dp),
                     ) {
                         save(current.copy(palette = palette))
                     }
                 }
             }
-            Text(
-                "Desliza horizontalmente para ver los ${visiblePalettes.size} temas →",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
             Row(

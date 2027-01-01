@@ -392,7 +392,7 @@ fun computeWidgetKpi(
                     val h = st.progress.habit
                     if (d >= h.createdAt && h.isScheduledOn(d) && !h.isPausedOn(d)) {
                         total++
-                        if (d in st.skippedDays || d in st.frozenDays || h.dayMet(d, st.counts[d])) met++
+                        if (d in st.skippedDays || d in st.frozenDays || d in st.compensatedDays || h.dayMet(d, st.counts[d])) met++
                     }
                 }
             }
@@ -433,8 +433,9 @@ fun computeWidgetWeekCells(
         val letter = "LMXJVSD"[java.time.LocalDate.ofEpochDay(day).dayOfWeek.value - 1].toString()
         if (specific != null) {
             val mark = specific.progress.habit.dayMark(day, specific.counts[day], today)
-            val isDone = mark == DayMark.MET || day in specific.skippedDays || day in specific.frozenDays
-            WeekDayCell(day, letter, mark.symbol(hearts), offset == 0, isDone)
+            val isDone = mark == DayMark.MET || day in specific.skippedDays || day in specific.frozenDays || day in specific.compensatedDays
+            val sym = if (day in specific.compensatedDays) "🔄" else mark.symbol(hearts)
+            WeekDayCell(day, letter, sym, offset == 0, isDone)
         } else {
             val scheduled = stats.filter {
                 val h = it.progress.habit
@@ -444,7 +445,7 @@ fun computeWidgetWeekCells(
                 WeekDayCell(day, letter, "·", offset == 0, false)
             } else {
                 val done = scheduled.count { st ->
-                    day in st.skippedDays || day in st.frozenDays || st.progress.habit.dayMet(day, st.counts[day])
+                    day in st.skippedDays || day in st.frozenDays || day in st.compensatedDays || st.progress.habit.dayMet(day, st.counts[day])
                 }
                 val symbol = when {
                     done >= scheduled.size -> if (hearts) "❤️" else "✓"

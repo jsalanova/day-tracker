@@ -2,9 +2,16 @@ package com.diaadia.app.ui
 
 import com.diaadia.app.data.paused
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,8 +26,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -103,8 +113,9 @@ fun quantity(value: Number, unit: String) = "$value $unit".trimEnd()
 fun Habit.description(day: Long) = goalType.description(targetOn(day), unit, safeScale)
 
 fun Progress.status(hearts: Boolean) = when {
-    skipped -> "⏭ Día saltado · Racha intacta"
-    frozen -> "🛡️ Protegido con escudo"
+    skipped -> "Saltado · Racha intacta"
+    frozen -> "Protegido con escudo"
+    compensated -> "Compensado · $compensatedWith"
     !habit.isScheduledOn(day) -> "Hoy descansas"
     habit.goalType == GoalType.MAXIMUM -> when (habit.limitState(day, todayCount)) {
         LimitState.ZERO -> "${DayMark.MET.symbol(hearts)} Cero confirmado"
@@ -176,6 +187,7 @@ fun GoalCard(
     val project = stats.projectProgress(today)
     val background by animateColorAsState(
         when {
+            p.compensated -> palette.tertiaryContainer.copy(alpha = 0.55f)
             p.met -> palette.secondaryContainer
             p.frozen || p.skipped -> palette.surfaceContainerHigh
             else -> palette.surfaceContainer
@@ -285,17 +297,19 @@ fun GoalCard(
             border = androidx.compose.foundation.BorderStroke(1.dp, palette.outlineVariant.copy(alpha = 0.45f)),
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         ) {
+            val reduceMotion = rememberReduceMotion()
             Column(
                 Modifier.padding(horizontal = 13.dp, vertical = if (compact) 8.dp else 9.dp),
                 verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(
                         Modifier.size(if (compact) 34.dp else 38.dp).background(accent.copy(alpha = 0.15f), RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(habit.emoji, style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
                     }
+                    Spacer(Modifier.width(2.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             habit.name,
@@ -353,11 +367,11 @@ fun GoalCard(
                 if (hasTimer && activeToday) {
                     IconButton(
                         onClick = { onTimer?.invoke() },
-                        modifier = Modifier.size(34.dp).semantics {
+                        modifier = Modifier.size(30.dp).semantics {
                             contentDescription = "Temporizador de ${habit.name}"
                         },
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = accent)
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp), tint = accent)
                     }
                 }
                 if (activeToday && habit.tracksEventTimes && onLogTime != null) {
@@ -376,17 +390,17 @@ fun GoalCard(
                         )
                     }
                 }
-                if (oneTapBinary) {
-                    if (onQuickEntry != null) {
-                        IconButton(
-                            onClick = onQuickEntry,
-                            modifier = Modifier.size(32.dp).semantics {
-                                contentDescription = "Opciones rápidas de ${habit.name}"
-                            },
-                        ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = null, tint = palette.onSurfaceVariant)
-                        }
+                if (activeToday && onQuickEntry != null) {
+                    IconButton(
+                        onClick = onQuickEntry,
+                        modifier = Modifier.size(30.dp).semantics {
+                            contentDescription = "Opciones rápidas de ${habit.name}"
+                        },
+                    ) {
+                        Icon(Icons.Default.MoreVert, contentDescription = null, modifier = Modifier.size(20.dp), tint = palette.onSurfaceVariant)
                     }
+                }
+                if (oneTapBinary) {
                     val btnContainer by animateColorAsState(
                         if (p.met) accent else palette.primaryContainer,
                         label = "Check",
@@ -395,17 +409,52 @@ fun GoalCard(
                         if (p.met) Color.White else palette.onPrimaryContainer,
                         label = "CheckTint",
                     )
+                    var prevMet by remember(habit.id, today) { mutableStateOf(p.met) }
+                    var pulseUp by remember(habit.id, today) { mutableStateOf(false) }
+                    LaunchedEffect(p.met) {
+                        val justCompleted = !prevMet && p.met
+                        prevMet = p.met
+                        if (justCompleted && !reduceMotion) {
+                            pulseUp = true
+                            kotlinx.coroutines.delay(90)
+                            pulseUp = false
+                        }
+                    }
+                    val checkScale by animateFloatAsState(
+                        targetValue = if (pulseUp) 1.12f else 1f,
+                        animationSpec = spring(dampingRatio = 0.6f, stiffness = 620f),
+                        label = "CheckPulse",
+                    )
                     FilledIconButton(
                         onClick = { change(if (p.met) -1 else 1) },
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = btnContainer,
                             contentColor = btnContent,
                         ),
-                        modifier = Modifier.size(40.dp).semantics {
-                            contentDescription = if (p.met) "Restar en ${habit.name}" else "Sumar en ${habit.name}"
-                        },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .graphicsLayer {
+                                scaleX = checkScale
+                                scaleY = checkScale
+                            }
+                            .semantics {
+                                contentDescription = if (p.met) "Restar en ${habit.name}" else "Sumar en ${habit.name}"
+                            },
                     ) {
-                        Icon(if (p.met) Icons.Default.Check else Icons.Default.Add, contentDescription = null)
+                        AnimatedContent(
+                            targetState = p.met,
+                            transitionSpec = {
+                                if (reduceMotion) {
+                                    fadeIn(tween(40)) togetherWith fadeOut(tween(30))
+                                } else {
+                                    (fadeIn(tween(110)) + scaleIn(initialScale = 0.78f, animationSpec = tween(120, easing = EmphasizedDecelerateEasing))) togetherWith
+                                        (fadeOut(tween(75)) + scaleOut(targetScale = 0.82f, animationSpec = tween(75)))
+                                }
+                            },
+                            label = "BinaryIcon",
+                        ) { completed ->
+                            Icon(if (completed) Icons.Default.Check else Icons.Default.Add, contentDescription = null)
+                        }
                     }
                 }
             }
@@ -443,12 +492,16 @@ fun GoalCard(
                         drawStopIndicator = {},
                     )
                 } else {
-                    val progress by animateFloatAsState((p.value.toFloat() / p.target.coerceAtLeast(1)).coerceAtMost(1f), label = "Objetivo")
+                    val progress by animateFloatAsState(
+                        if (p.compensated) 1f else (p.value.toFloat() / p.target.coerceAtLeast(1)).coerceAtMost(1f),
+                        label = "Objetivo",
+                    )
+                    val barColor = if (p.compensated) palette.tertiary else accent
                     LinearProgressIndicator(
                         progress = { progress },
                         modifier = Modifier.fillMaxWidth().height(5.dp),
-                        color = accent,
-                        trackColor = accent.copy(alpha = 0.14f),
+                        color = barColor,
+                        trackColor = barColor.copy(alpha = 0.14f),
                         drawStopIndicator = {},
                     )
                 }
@@ -457,6 +510,26 @@ fun GoalCard(
                         if (p.canConfirm) {
                             FilledTonalButton({ change(0) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
                                 Text("Confirmar 0", maxLines = 1, softWrap = false)
+                            }
+                        } else if (p.compensated) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = palette.tertiary,
+                                )
+                                Text(
+                                    "Compensado · ${p.compensatedWith}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.tertiary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         } else {
                             Text(
@@ -474,50 +547,62 @@ fun GoalCard(
                             )
                         }
                     }
-                    Row(Modifier.background(palette.surface, CircleShape), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            { change(-step) },
-                            enabled = p.todayCount != null,
-                            modifier = Modifier.semantics {
-                                contentDescription = if (p.todayCount == 0) "Deshacer confirmación" else "Restar en ${habit.name}"
+                    if (p.compensated && onQuickEntry != null) {
+                        FilledTonalButton(
+                            onClick = onQuickEntry,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.heightIn(min = 36.dp).semantics {
+                                contentDescription = "Editar cantidad de ${habit.name}"
                             },
-                        ) { Text(if (p.todayCount == 0) "↶" else "−", style = MaterialTheme.typography.titleLarge) }
-                        Text(
-                            p.todayCount?.let { habit.formatAmount(it) } ?: if (p.canConfirm) "—" else "0",
-                            Modifier
-                                .then(
-                                    if (onQuickEntry != null) Modifier.clickable(onClick = onQuickEntry)
-                                    else Modifier
-                                )
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .semantics { contentDescription = "Editar cantidad de ${habit.name}" },
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        Surface(
-                            shape = CircleShape,
-                            color = palette.primary,
-                            contentColor = palette.onPrimary,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .combinedClickable(
-                                    onClick = { change(step) },
-                                    onLongClick = if (onQuickEntry != null) {
-                                        {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onQuickEntry()
-                                        }
-                                    } else null,
-                                )
-                                .semantics { contentDescription = "Sumar en ${habit.name}" },
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (step > 1 || habit.safeScale > 1) {
-                                    Text("+${habit.formatAmount(step)}", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
-                                } else {
-                                    Icon(Icons.Default.Add, contentDescription = null)
+                            Text("Cambiar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        Row(Modifier.background(palette.surface, CircleShape), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                { change(-step) },
+                                enabled = p.todayCount != null,
+                                modifier = Modifier.semantics {
+                                    contentDescription = if (p.todayCount == 0) "Deshacer confirmación" else "Restar en ${habit.name}"
+                                },
+                            ) { Text(if (p.todayCount == 0) "↶" else "−", style = MaterialTheme.typography.titleLarge) }
+                            Text(
+                                p.todayCount?.let { habit.formatAmount(it) } ?: if (p.canConfirm) "—" else "0",
+                                Modifier
+                                    .then(
+                                        if (onQuickEntry != null) Modifier.clickable(onClick = onQuickEntry)
+                                        else Modifier
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .semantics { contentDescription = "Editar cantidad de ${habit.name}" },
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = palette.primary,
+                                contentColor = palette.onPrimary,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .combinedClickable(
+                                        onClick = { change(step) },
+                                        onLongClick = if (onQuickEntry != null) {
+                                            {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onQuickEntry()
+                                            }
+                                        } else null,
+                                    )
+                                    .semantics { contentDescription = "Sumar en ${habit.name}" },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (step > 1 || habit.safeScale > 1) {
+                                        Text("+${habit.formatAmount(step)}", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    } else {
+                                        Icon(Icons.Default.Add, contentDescription = null)
+                                    }
                                 }
                             }
                         }
@@ -688,6 +773,7 @@ private fun WeekStrip(stats: HabitStats, today: Long, accent: Color) {
             val count = stats.counts[day]
             val skipped = day in stats.skippedDays
             val frozen = day in stats.frozenDays
+            val compensated = stats.compensatedDays[day]
             val habit = stats.progress.habit
             val done = habit.dayMet(day, count)
             val mark = habit.dayMark(day, count, today)
@@ -696,6 +782,7 @@ private fun WeekStrip(stats: HabitStats, today: Long, accent: Color) {
                 when {
                     hearts -> palette.onSurface.copy(alpha = 0.05f)
                     frozen -> palette.tertiaryContainer
+                    compensated != null -> palette.tertiaryContainer
                     skipped -> palette.surfaceVariant
                     habit.goalType == GoalType.MAXIMUM && count != null -> habit.limitState(day, count).tint()
                     done -> accent
@@ -708,11 +795,21 @@ private fun WeekStrip(stats: HabitStats, today: Long, accent: Color) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 Box(
                     Modifier.size(28.dp).then(outline).padding(2.dp).background(fill, CircleShape)
-                        .semantics { contentDescription = "$name: ${count ?: if (skipped) "saltado" else if (frozen) "escudo" else "sin registro"}" },
+                        .semantics {
+                            contentDescription = "$name: ${
+                                count ?: when {
+                                    compensated != null -> "compensado con $compensated"
+                                    skipped -> "saltado"
+                                    frozen -> "escudo"
+                                    else -> "sin registro"
+                                }
+                            }"
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (!habit.isScheduledOn(day)) Text("–", color = palette.onSurfaceVariant, maxLines = 1)
                     else if (frozen) Text("🛡", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    else if (compensated != null) Icon(Icons.Rounded.Refresh, null, Modifier.size(15.dp), tint = palette.onTertiaryContainer)
                     else if (skipped) Text("⏭", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                     else if (hearts) {
                         Text(

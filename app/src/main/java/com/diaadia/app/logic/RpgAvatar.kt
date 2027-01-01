@@ -309,41 +309,41 @@ object AvatarCatalog {
         AvatarPaletteOption("plum_accent", "Ciruela", "#85538E"),
     )
 
-    // 5 sculpted Middle-earth 3D grounds (free from level 1, zero XP/attribute effect)
+    // 5 sculpted 3D grounds (available from level 1, zero XP/attribute effect)
     val groundStyles: List<AvatarGroundStyleOption> = listOf(
         AvatarGroundStyleOption(
             id = DEFAULT_GROUND_STYLE_ID,
-            label = "Colina de La Comarca",
+            label = "Colina Verde",
             emoji = "🌿",
             description = "Pradera verde con sendero cálido, piedras musgosas y flores silvestres",
         ),
         AvatarGroundStyleOption(
             id = "rivendell_flagstones",
-            label = "Losas de Rivendel",
+            label = "Terraza de Piedra Clara",
             emoji = "🏛️",
-            description = "Terraza de piedra élfica clara con ribete de agua y hojas doradas",
+            description = "Terraza de piedra clara tallada con ribete de agua y hojas doradas",
         ),
         AvatarGroundStyleOption(
             id = "misty_mountains_rock",
-            label = "Roca de las Montañas Nubladas",
+            label = "Risco de Alta Montaña",
             emoji = "⛰️",
             description = "Risco alpino gris pizarra con neveros frescos y rocas escarpadas",
         ),
         AvatarGroundStyleOption(
             id = "gondor_ancient_stone",
-            label = "Piedra Antigua de Gondor",
+            label = "Ciudadela de Piedra Blanca",
             emoji = "🏰",
-            description = "Mampostería numenoreana blanca con peldaños tallados y musgo",
+            description = "Mampostería antigua blanca con peldaños tallados y musgo",
         ),
         AvatarGroundStyleOption(
             id = "lothlorien_glade",
-            label = "Claro de Lothlórien",
+            label = "Claro del Bosque Dorado",
             emoji = "✨",
-            description = "Claro boscoso esmeralda con raíces doradas de mallorn y flores luminosas",
+            description = "Claro boscoso esmeralda con raíces doradas y flores luminosas",
         ),
     )
 
-    // 4 panoramic 360° Middle-earth mountain range & sky backdrops (free from level 1)
+    // 4 panoramic 360° mountain range & sky backdrops (available from level 1)
     val backdropStyles: List<AvatarBackdropStyleOption> = listOf(
         AvatarBackdropStyleOption(
             id = DEFAULT_BACKDROP_STYLE_ID,
@@ -353,7 +353,7 @@ object AvatarCatalog {
         ),
         AvatarBackdropStyleOption(
             id = "elven_sunset",
-            label = "Ocaso Dorado Élfico",
+            label = "Ocaso Dorado",
             emoji = "🌇",
             description = "Horizonte ámbar y coral con luz cálida de hora dorada",
         ),
@@ -365,7 +365,7 @@ object AvatarCatalog {
         ),
         AvatarBackdropStyleOption(
             id = "middle_earth_night",
-            label = "Noche Estrellada de Tierra Media",
+            label = "Noche Estrellada",
             emoji = "🌌",
             description = "Bóveda índigo con estrellas, luna plateada y luciérnagas doradas",
         ),

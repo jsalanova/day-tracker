@@ -14,6 +14,7 @@ data class GlobalDayHabit(
     val paused: Boolean,
     val tags: List<String>,
     val eventTimes: List<Int> = emptyList(),
+    val compensatedWith: String = "",
 )
 
 data class GlobalDay(
@@ -24,7 +25,7 @@ data class GlobalDay(
 ) {
     val activeCount = habits.count { !it.paused }
     val metCount = habits.count { !it.paused && it.met }
-    val loggedCount = habits.count { !it.paused && it.count != null }
+    val loggedCount = habits.count { !it.paused && (it.count != null || it.met) }
     val exceededCount = habits.count { !it.paused && it.exceeded }
     val ratio = if (activeCount == 0) 0f else metCount.toFloat() / activeCount
 }
@@ -46,13 +47,16 @@ fun globalDay(
     val items = stats.mapNotNull { item ->
         val habit = item.progress.habit
         val count = item.counts[day]
-        val first = minOf(habit.createdAt, item.counts.keys.minOrNull() ?: habit.createdAt)
-        if (day < first && count == null) return@mapNotNull null
+        val compensatedWith = item.compensatedDays[day].orEmpty()
+        val compensated = compensatedWith.isNotBlank()
+        val earliest = listOfNotNull(item.counts.keys.minOrNull(), item.compensatedDays.keys.minOrNull()).minOrNull()
+        val first = minOf(habit.createdAt, earliest ?: habit.createdAt)
+        if (day < first && count == null && !compensated) return@mapNotNull null
         val paused = dayPaused || habit.isPausedOn(day) || !habit.isScheduledOn(day) ||
             day in item.skippedDays || day in item.frozenDays
-        val met = !paused && habit.dayMet(day, count)
-        val exceeded = !paused && habit.goalType == GoalType.MAXIMUM && count != null && !met
-        GlobalDayHabit(habit, count, met, exceeded, paused, item.tags[day].orEmpty(), item.eventTimes[day].orEmpty())
+        val met = !paused && (compensated || habit.dayMet(day, count))
+        val exceeded = !paused && !compensated && habit.goalType == GoalType.MAXIMUM && count != null && !met
+        GlobalDayHabit(habit, count, met, exceeded, paused, item.tags[day].orEmpty(), item.eventTimes[day].orEmpty(), compensatedWith)
     }
     return GlobalDay(day, items, moods[day], dayPaused)
 }

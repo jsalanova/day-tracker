@@ -121,8 +121,8 @@ data class Weekdays(val changes: Map<Long, Int> = emptyMap()) {
     fun starting(day: Long, mask: Int) = if (mask == mask(day)) this else Weekdays(changes + (day to mask))
 }
 
-const val MAX_TAG_LENGTH = 24
-const val MAX_TAGS_PER_ENTRY = 8
+const val MAX_TAG_LENGTH = 36
+const val MAX_TAGS_PER_ENTRY = 16
 
 fun normalizeTag(raw: String): String =
     raw.trim().replace(Regex("\\s+"), " ").take(MAX_TAG_LENGTH).trim()
@@ -322,6 +322,7 @@ data class Entry(
     @ColumnInfo(defaultValue = "0") val durationSeconds: Int = 0,
     @ColumnInfo(defaultValue = "''") val workoutName: String = "",
     @ColumnInfo(defaultValue = "''") val workoutLogs: List<ExerciseLog> = emptyList(),
+    @ColumnInfo(defaultValue = "''") val compensatedWith: String = "",
 )
 
 enum class Mood { VERY_LOW, LOW, NEUTRAL, GOOD, GREAT }
@@ -353,7 +354,16 @@ data class PauseSession(
 )
 
 @Entity
-data class JournalEntry(@PrimaryKey val day: Long, val mood: Mood? = null, val note: String = "")
+data class JournalEntry(
+    @PrimaryKey val day: Long,
+    val mood: Mood? = null,
+    val note: String = "",
+    @ColumnInfo(defaultValue = "''") val people: List<String> = emptyList(),
+    @ColumnInfo(defaultValue = "''") val activities: List<String> = emptyList(),
+) {
+    val hasContent: Boolean
+        get() = mood != null || note.isNotBlank() || people.isNotEmpty() || activities.isNotEmpty()
+}
 
 data class MoodRecord(val day: Long, val mood: Mood)
 
@@ -450,6 +460,9 @@ interface HabitDao {
     @Query("SELECT * FROM JournalEntry ORDER BY day DESC")
     fun observeJournal(): Flow<List<JournalEntry>>
 
+    @Query("SELECT * FROM JournalEntry WHERE day = :day")
+    suspend fun journal(day: Long): JournalEntry?
+
     @Query("SELECT day, mood FROM JournalEntry WHERE mood IS NOT NULL AND day BETWEEN :start AND :end")
     fun observeMoods(start: Long, end: Long): Flow<List<MoodRecord>>
 
@@ -531,7 +544,7 @@ interface HabitDao {
 
 @TypeConverters(LimitConverter::class)
 @Database(entities = [Habit::class, Entry::class, Template::class, JournalEntry::class, Vacation::class,
-    PauseSession::class, TimeCapsule::class], version = 16, exportSchema = false)
+    PauseSession::class, TimeCapsule::class], version = 17, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): HabitDao
 }

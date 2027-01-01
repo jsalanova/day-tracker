@@ -352,7 +352,54 @@ fun Garden(
                                 color = if (allDoneToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(2.dp),
+                                ) {
+                                    Surface(
+                                        onClick = {
+                                            is3DMode = false
+                                            context.saveGarden3DModeEnabled(false)
+                                        },
+                                        shape = CircleShape,
+                                        color = if (!is3DMode) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    ) {
+                                        Text(
+                                            "2D",
+                                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (!is3DMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            is3DMode = true
+                                            context.saveGarden3DModeEnabled(true)
+                                        },
+                                        shape = CircleShape,
+                                        color = if (is3DMode) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    ) {
+                                        Text(
+                                            "3D",
+                                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (is3DMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
                             if (statsList.isEmpty()) {
                                 Button(
                                     onClick = add,
@@ -372,84 +419,35 @@ fun Garden(
                         }
                     }
                     // Compact secondary links (clean & low visual weight)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                         item {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.height(30.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(2.dp),
-                                ) {
-                                    Surface(
-                                        onClick = {
-                                            is3DMode = false
-                                            context.saveGarden3DModeEnabled(false)
-                                        },
-                                        shape = CircleShape,
-                                        color = if (!is3DMode) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                    ) {
-                                        Text(
-                                            "🎨 2D",
-                                            Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (!is3DMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                    Surface(
-                                        onClick = {
-                                            is3DMode = true
-                                            context.saveGarden3DModeEnabled(true)
-                                        },
-                                        shape = CircleShape,
-                                        color = if (is3DMode) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                    ) {
-                                        Text(
-                                            "🧊 3D",
-                                            Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (is3DMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        item {
-                            OutlinedButton(
+                            TextButton(
                                 onClick = { gallery = true },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 modifier = Modifier.heightIn(min = 30.dp),
                             ) {
-                                Text("Ver niveles", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                Text("Ver niveles", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                             }
                         }
                         if (onBadges != null) {
                             item {
-                                OutlinedButton(
+                                TextButton(
                                     onClick = onBadges,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     modifier = Modifier.heightIn(min = 30.dp),
                                 ) {
-                                    Text("🏆 ${gardenState.unlockedBadges}/${gardenState.totalBadges}", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    Text("Logros ${gardenState.unlockedBadges}/${gardenState.totalBadges}", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
                         if (onOpenMoment != null) {
                             item {
-                                OutlinedButton(
+                                TextButton(
                                     onClick = onOpenMoment,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     modifier = Modifier.heightIn(min = 30.dp),
                                 ) {
-                                    Text("🫁 Respirar", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                    Text("Respirar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -459,7 +457,7 @@ fun Garden(
                                     selected = onlyPending,
                                     onClick = { onlyPending = !onlyPending },
                                     modifier = Modifier.height(30.dp),
-                                    label = { Text("💧 Pendientes ($pendingTodayCount)", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                                    label = { Text("Pendientes ($pendingTodayCount)", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                                 )
                             }
                         }
@@ -571,40 +569,40 @@ fun Garden(
                 }
             }
 
-            // 3. Direct Tactile Tamagotchi Care Action Bar!
+            // 3. Direct Tactile Tamagotchi Care Action Bar (low-weight secondary actions so Regalo shines!)
             item {
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    FilledTonalButton(
+                    OutlinedButton(
                         onClick = { triggerCare(GardenCareAction.FEED_KOI) },
-                        modifier = Modifier.weight(1f).heightIn(min = 38.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 36.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                     ) {
-                        Text("🐟 Alimentar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Text("🐟 Alimentar", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                     }
-                    FilledTonalButton(
+                    OutlinedButton(
                         onClick = { triggerCare(GardenCareAction.PET_COMPANION) },
-                        modifier = Modifier.weight(1f).heightIn(min = 38.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 36.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                     ) {
-                        Text("💖 Acariciar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Text("💖 Acariciar", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                     }
-                    FilledTonalButton(
+                    OutlinedButton(
                         onClick = { triggerCare(GardenCareAction.BREEZE_CHIME) },
-                        modifier = Modifier.weight(1f).heightIn(min = 38.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 36.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                     ) {
-                        Text("🌸 Brisa", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Text("🌸 Brisa", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                     }
                     if (!giftCollected) {
                         Button(
                             onClick = { triggerCare(GardenCareAction.COLLECT_GIFT) },
-                            modifier = Modifier.heightIn(min = 38.dp),
+                            modifier = Modifier.heightIn(min = 36.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         ) {
-                            Text("${dailyEvent.emoji} Regalo", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                            Text("${dailyEvent.emoji} Regalo", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                         }
                     }
                 }

@@ -110,7 +110,7 @@ private class Table(val name: String, columns: String) {
                     val days = converter.decodeDays(requireNotNull(value))
                     require(converter.encodeDays(days) == value && days.changes.keys.all { it in DAYS })
                 }
-                "tags" -> {
+                "tags", "people", "activities" -> {
                     val converter = LimitConverter()
                     val tags = converter.decodeTags(requireNotNull(value))
                     require(converter.encodeTags(tags) == value)
@@ -143,7 +143,11 @@ private class Table(val name: String, columns: String) {
             }
         }
         if (name == "Vacation") require(number("start") <= number("end"))
-        if (name == "JournalEntry") require(row["mood"] != null || !row["note"].isNullOrBlank())
+        if (name == "JournalEntry") {
+            val hasPeople = !row["people"].isNullOrBlank()
+            val hasActivities = !row["activities"].isNullOrBlank()
+            require(row["mood"] != null || !row["note"].isNullOrBlank() || hasPeople || hasActivities)
+        }
     }
 }
 
@@ -163,7 +167,9 @@ private const val DOMAIN_PRO_FORMAT = -13
 private const val RPG_FORMAT = -14
 internal const val TEMPLATE_PRO_FORMAT = -15
 internal const val AVATAR_3D_FORMAT = -16
+internal const val LIFE_LOG_FORMAT = -17
 private val KNOWN_FORMATS = setOf(
+    LIFE_LOG_FORMAT,
     AVATAR_3D_FORMAT,
     TEMPLATE_PRO_FORMAT,
     RPG_FORMAT,
@@ -184,7 +190,7 @@ private val KNOWN_FORMATS = setOf(
 private fun tables(format: Int) = buildList {
     add(Table("Habit", "id,name,emoji,color,dailyGoal,goalType,createdAt,archived,unit,limits,reason" +
         when (format) {
-            AVATAR_3D_FORMAT, TEMPLATE_PRO_FORMAT, RPG_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans,rpgAttribute"
+            LIFE_LOG_FORMAT, AVATAR_3D_FORMAT, TEMPLATE_PRO_FORMAT, RPG_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans,rpgAttribute"
             DOMAIN_PRO_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes,trackingMode,decimalScale,projectName,projectTarget,projectStart,workoutPlans"
             TIMING_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes,trackTimes"
             HABITS_PRO_FORMAT -> ",groupName,weekdays,cents,reference,reminderMinutes,sortOrder,step,timeOfDay,cue,everyNDays,pausedFrom,pausedUntil,subtasks,extraReminders,showNameInReminder,challengeDays,challengeStart,timerMinutes"
@@ -195,14 +201,15 @@ private fun tables(format: Int) = buildList {
             else -> ""
         }))
     add(Table("Entry", "habitId,day,count" + when (format) {
+        LIFE_LOG_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes,durationSeconds,workoutName,workoutLogs,compensatedWith"
         AVATAR_3D_FORMAT, TEMPLATE_PRO_FORMAT, RPG_FORMAT, DOMAIN_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes,durationSeconds,workoutName,workoutLogs"
         TIMING_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks,eventTimes"
         HABITS_PRO_FORMAT -> ",tags,skipped,frozen,note,completedSubtasks"
         GARDEN_WORLD_FORMAT, GARDEN_EXT_FORMAT, ORDER_FORMAT, SETTINGS_FORMAT, CAPSULE_FORMAT, REMINDERS_FORMAT, CONTEXT_FORMAT -> ",tags"
         else -> ""
     }))
-    add(Table("Template", "id,name,emoji,color,dailyGoal,goalType,unit" + if (format == AVATAR_3D_FORMAT || format == TEMPLATE_PRO_FORMAT) ",extraConfig" else ""))
-    add(Table("JournalEntry", "day,mood,note"))
+    add(Table("Template", "id,name,emoji,color,dailyGoal,goalType,unit" + if (format <= TEMPLATE_PRO_FORMAT) ",extraConfig" else ""))
+    add(Table("JournalEntry", "day,mood,note" + if (format <= LIFE_LOG_FORMAT) ",people,activities" else ""))
     add(Table("Vacation", "start,end"))
     add(Table("PauseSession", "id,day,beforeMood,afterMood"))
     if (format < 0 && format <= CAPSULE_FORMAT) {
@@ -311,12 +318,12 @@ internal fun readAvatar3DBlock(input: DataInputStream): Pair<Boolean, RpgProfile
 internal suspend fun AppDatabase.backup(appearance: BackupAppearance): ByteArray {
     val bytes = ByteArrayOutputStream()
     val output = DataOutputStream(bytes)
-    output.writeInt(AVATAR_3D_FORMAT)
+    output.writeInt(LIFE_LOG_FORMAT)
     output.field(appearance.palette)
     output.writeBoolean(appearance.hearts)
     withTransaction {
         val sql = openHelper.writableDatabase
-        for (table in tables(AVATAR_3D_FORMAT)) {
+        for (table in tables(LIFE_LOG_FORMAT)) {
             sql.query(table.select).use { cursor ->
                 output.writeInt(cursor.count)
                 while (cursor.moveToNext()) {
@@ -362,7 +369,7 @@ internal suspend fun AppDatabase.restoreBackup(payload: ByteArray, allowedPalett
     var rpgProfile = RpgProfile()
     withTransaction {
         val sql = openHelper.writableDatabase
-        for (table in tables(AVATAR_3D_FORMAT).asReversed()) sql.execSQL("DELETE FROM `${table.name}`")
+        for (table in tables(LIFE_LOG_FORMAT).asReversed()) sql.execSQL("DELETE FROM `${table.name}`")
         for (table in tables) {
             val count = input.readInt()
             require(count in 0..input.available() / (4 * table.fields.size))

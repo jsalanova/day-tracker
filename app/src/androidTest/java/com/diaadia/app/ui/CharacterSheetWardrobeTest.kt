@@ -460,17 +460,17 @@ class CharacterSheetWardrobeTest {
 
         composeRule.onNodeWithText("Personalizar aspecto").performClick()
         composeRule.onNodeWithText("Escenario").assertIsDisplayed().performClick()
-        composeRule.onNodeWithText("Escenario 3D · Tierra Media").assertIsDisplayed()
+        composeRule.onNodeWithText("Escenario 3D · Paisajes").assertIsDisplayed()
 
         val list = composeRule.onNodeWithTag("wardrobe_list")
-        list.performScrollToNode(hasText("Losas de Rivendel"))
-        composeRule.onNodeWithText("Losas de Rivendel").performClick()
+        list.performScrollToNode(hasText("Terraza de Piedra Clara"))
+        composeRule.onNodeWithText("Terraza de Piedra Clara").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000L) {
             spyWebView!!.scripts.last().contains("rivendell_flagstones")
         }
 
-        list.performScrollToNode(hasText("Noche Estrellada de Tierra Media"))
-        composeRule.onNodeWithText("Noche Estrellada de Tierra Media").performClick()
+        list.performScrollToNode(hasText("Noche Estrellada"))
+        composeRule.onNodeWithText("Noche Estrellada").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000L) {
             spyWebView!!.scripts.last().contains("rivendell_flagstones") &&
                 spyWebView!!.scripts.last().contains("middle_earth_night")

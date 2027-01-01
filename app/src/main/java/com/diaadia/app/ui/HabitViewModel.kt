@@ -31,9 +31,9 @@ class HabitViewModel(app: Application) : AndroidViewModel(app) {
     val archivedHabits = repo.observeArchivedHabits().state()
     val entries = repo.observeEntries().state()
     val templates = repo.observeTemplates().state()
-    val journal = repo.observeJournal()
+    val journal = repo.observeJournal().state()
     val vacations = repo.observeVacations().state()
-    val pauses = repo.observePauses()
+    val pauses = repo.observePauses().state()
     val capsules = repo.observeCapsules().state()
     fun saveCapsule(capsule: com.diaadia.app.data.TimeCapsule) = viewModelScope.launch {
         repo.saveCapsule(capsule)
@@ -81,6 +81,24 @@ class HabitViewModel(app: Application) : AndroidViewModel(app) {
     fun skipDay(habit: Habit, day: Long = today(), skipped: Boolean = true, note: String = "") = viewModelScope.launch {
         val edit = repo.skipDay(habit.id, day, skipped = skipped, note = note)
         notices.emit(Notice(if (skipped) "${habit.name} saltado · Racha intacta" else "Salto deshecho en ${habit.name}", edit))
+        refreshWidget()
+    }
+
+    fun compensateDay(
+        habit: Habit,
+        day: Long = today(),
+        activity: String,
+        note: String = "",
+        alsoLogInJournal: Boolean = true,
+    ) = viewModelScope.launch {
+        val edit = repo.compensateDay(habit.id, day, activity = activity, note = note, alsoLogInJournal = alsoLogInJournal)
+        val clean = activity.trim()
+        val msg = if (clean.isNotEmpty()) {
+            "🔄 ${habit.name} compensado con $clean"
+        } else {
+            "Compensación quitada en ${habit.name}"
+        }
+        notices.emit(Notice(msg, edit))
         refreshWidget()
     }
 
@@ -217,6 +235,16 @@ class HabitViewModel(app: Application) : AndroidViewModel(app) {
     fun saveJournal(entry: JournalEntry) = viewModelScope.launch {
         repo.saveJournal(entry)
         notices.emit(Notice("Entrada guardada"))
+    }
+
+    fun updateJournalQuick(
+        day: Long,
+        addPeople: List<String> = emptyList(),
+        removePerson: String? = null,
+        addActivities: List<String> = emptyList(),
+        removeActivity: String? = null,
+    ) = viewModelScope.launch {
+        repo.updateJournalQuick(day, addPeople, removePerson, addActivities, removeActivity)
     }
 
     fun deleteJournal(day: Long) = viewModelScope.launch {

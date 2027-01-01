@@ -148,7 +148,7 @@ internal fun AvatarWardrobeControls(
                 item(key = "wardrobe_identity_race") {
                     WardrobeSectionCard {
                         Text(
-                            "Cosmético · Gratis desde nivel 1 · No altera XP ni atributos",
+                            "Cosmético · Disponible desde nivel 1 · No altera XP ni atributos",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -354,12 +354,12 @@ internal fun AvatarWardrobeControls(
                 item(key = "scenery_header") {
                     WardrobeSectionCard {
                         Text(
-                            "Escenario 3D · Tierra Media",
+                            "Escenario 3D · Paisajes",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "Cosmético · Gratis desde nivel 1 · Gira 360° para explorar el terreno y la cordillera",
+                            "Cosmético · Disponible desde nivel 1 · Gira 360° para explorar el terreno y la cordillera",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -381,7 +381,7 @@ internal fun AvatarWardrobeControls(
                         emoji = ground.emoji,
                         title = ground.label,
                         subtitle = ground.description,
-                        badgeText = if (isSelected) "Activo" else "Gratis",
+                        badgeText = if (isSelected) "Activo" else "Elegir",
                         highlighted = isSelected,
                         locked = false,
                         isNew = false,
@@ -410,7 +410,7 @@ internal fun AvatarWardrobeControls(
                         emoji = backdrop.emoji,
                         title = backdrop.label,
                         subtitle = backdrop.description,
-                        badgeText = if (isSelected) "Activo" else "Gratis",
+                        badgeText = if (isSelected) "Activo" else "Elegir",
                         highlighted = isSelected,
                         locked = false,
                         isNew = false,

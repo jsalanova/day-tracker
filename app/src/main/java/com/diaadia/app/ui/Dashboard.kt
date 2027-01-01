@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.semantics
 import kotlin.math.PI
 import kotlin.math.sin
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
@@ -187,10 +188,11 @@ fun TodayHeader(
                 onClick = onBrowseTemplates,
                 shape = CircleShape,
                 color = palette.surfaceContainerHigh,
+                contentColor = palette.primary,
                 modifier = Modifier.size(38.dp).semantics { contentDescription = "Catálogo de plantillas" },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("📚", fontSize = 16.sp)
+                    Icon(Icons.AutoMirrored.Rounded.List, contentDescription = null, modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -385,7 +387,7 @@ fun OverviewHeader(
 ) {
     var legend by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 "Estadísticas",
                 Modifier.weight(1f),
@@ -394,27 +396,22 @@ fun OverviewHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (onExportPdf != null) {
+                FilledTonalButton(
+                    onClick = onExportPdf,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 34.dp),
+                ) {
+                    Text("PDF", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
+            }
             if (onOpenHero != null) {
                 FilledTonalButton(
                     onClick = onOpenHero,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier.heightIn(min = 34.dp),
                 ) {
-                    Text("$heroAvatar Personaje · Nvl $heroLevel", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                WeeklySummaryButton(vm, today, stats)
-            }
-            if (onExportPdf != null) {
-                FilledTonalButton(
-                    onClick = onExportPdf,
-                    shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
-                ) {
-                    Text("📄 PDF", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    Text("$heroAvatar Nvl $heroLevel", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -438,6 +435,9 @@ fun OverviewHeader(
                     },
                 )
             }
+        }
+        if (tab == StatsTab.HABITS) {
+            WeeklySummaryButton(vm, today, stats)
         }
         if (tab == StatsTab.COMPARE || tab == StatsTab.CALENDAR) return@Column
         FlowRow(
@@ -475,6 +475,7 @@ fun ExecutiveStatsCard(
         var totalWins = 0
         var totalAssessed = 0
         var perfectDays = 0
+        var closedDaysWithData = 0
         var bestCurrentStreak = 0
         var bestEverStreak = 0
         val dowWins = IntArray(7)
@@ -485,35 +486,41 @@ fun ExecutiveStatsCard(
             bestEverStreak = maxOf(bestEverStreak, st.bestStreak)
         }
         for (d in startDay..today) {
-            var dayActive = 0
+            var dayScheduled = 0
             var dayWins = 0
             val dowIdx = LocalDate.ofEpochDay(d).dayOfWeek.value - 1
             stats.forEach { st ->
                 val h = st.progress.habit
-                val firstDay = minOf(h.createdAt, st.counts.keys.minOrNull() ?: h.createdAt)
+                val earliest = listOfNotNull(st.counts.keys.minOrNull(), st.compensatedDays.keys.minOrNull()).minOrNull()
+                val firstDay = minOf(h.createdAt, earliest ?: h.createdAt)
                 if (d >= firstDay && !h.isPausedOn(d) && h.isScheduledOn(d) && !st.vacations.paused(d)) {
+                    dayScheduled++
                     val count = st.counts[d]
-                    val met = d in st.skippedDays || d in st.frozenDays || h.dayMet(d, count)
-                    // Include today only when already met or logged so open days don't artificially drag down score
+                    val met = d in st.skippedDays || d in st.frozenDays || d in st.compensatedDays || h.dayMet(d, count)
+                    // Include today only when already met or logged so open days don't artificially drag down compliance
                     if (d < today || met || count != null) {
-                        dayActive++
                         totalAssessed++
-                        dowTotal[dowIdx]++
                         if (met) {
                             dayWins++
                             totalWins++
-                            dowWins[dowIdx]++
                         }
+                    }
+                    if (d < today) {
+                        dowTotal[dowIdx]++
+                        if (met) dowWins[dowIdx]++
                     }
                 }
             }
-            if (dayActive > 0 && dayWins == dayActive) perfectDays++
+            if (d < today && dayScheduled > 0) closedDaysWithData++
+            if (dayScheduled > 0 && dayWins == dayScheduled) perfectDays++
         }
         val pct = if (totalAssessed == 0) 0 else ((totalWins * 100f) / totalAssessed).roundToInt()
         val dowRates = (0..6).map { i -> if (dowTotal[i] == 0) null else (dowWins[i].toFloat() / dowTotal[i]) }
-        val bestDow = dowRates.withIndex().filter { it.value != null }.maxByOrNull { it.value!! }
-        val worstDow = dowRates.withIndex().filter { it.value != null }.minByOrNull { it.value!! }
+        val enoughForWeekdayInsight = closedDaysWithData >= 3 && dowRates.count { it != null } >= 2
+        val bestDow = if (enoughForWeekdayInsight) dowRates.withIndex().filter { it.value != null }.maxByOrNull { it.value!! } else null
+        val worstDow = if (enoughForWeekdayInsight) dowRates.withIndex().filter { it.value != null }.minByOrNull { it.value!! } else null
         val todayDone = stats.count { it.progress.doneToday }
+        val activeHistoryDays = stats.flatMap { it.counts.keys + it.compensatedDays.keys }.distinct().size
         object {
             val compliancePct = pct
             val wins = totalWins
@@ -525,6 +532,8 @@ fun ExecutiveStatsCard(
             val worstDayIdx = worstDow?.index
             val worstDayPct = worstDow?.value?.let { (it * 100f).roundToInt() }
             val doneTodayCount = todayDone
+            val historyDays = activeHistoryDays
+            val hasWeekdayInsight = enoughForWeekdayInsight
         }
     }
 
@@ -565,7 +574,7 @@ fun ExecutiveStatsCard(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "Hoy: ${summary.doneTodayCount}/${stats.size} cumplidos · ${stats.flatMap { it.counts.keys }.distinct().size} días históricos",
+                        "Hoy: ${summary.doneTodayCount}/${stats.size} cumplidos · ${summary.historyDays} ${if (summary.historyDays == 1) "día registrado" else "días registrados"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.onSurfaceVariant,
                     )
@@ -686,7 +695,7 @@ fun ConsistencyHeatmapCard(
                         val firstDay = minOf(h.createdAt, st.counts.keys.minOrNull() ?: h.createdAt)
                         if (day >= firstDay && !h.isPausedOn(day) && h.isScheduledOn(day) && !st.vacations.paused(day)) {
                             active++
-                            if (day in st.skippedDays || day in st.frozenDays || h.dayMet(day, st.counts[day])) {
+                            if (day in st.skippedDays || day in st.frozenDays || day in st.compensatedDays || h.dayMet(day, st.counts[day])) {
                                 wins++
                             }
                         }

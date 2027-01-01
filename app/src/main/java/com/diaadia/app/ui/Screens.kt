@@ -1,5 +1,6 @@
 package com.diaadia.app.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -31,6 +32,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -86,6 +92,7 @@ import com.diaadia.app.logic.Reminder
 import com.diaadia.app.logic.availableStreakShields
 import com.diaadia.app.logic.bestDailyStreak
 import com.diaadia.app.logic.challengeStatus
+import com.diaadia.app.logic.comparePeriods
 import com.diaadia.app.logic.computeStats
 import com.diaadia.app.logic.dayMet
 import com.diaadia.app.logic.HabitFilter
@@ -191,49 +198,67 @@ fun HabitApp(
             else -> Screen.Home
         }
     }
-    when (val s = screen) {
-        Screen.Home, Screen.Stats, Screen.Garden -> HomeScreen(
-            vm = vm,
-            screen = s,
-            filters = filters,
-            onOpen = { origin = s; screen = Screen.Detail(it) },
-            onAdd = { screen = Screen.Edit(null) },
-            navigate = {
-                if (it == Screen.Character) origin = s
-                screen = it
-            },
-            openEveningInitially = triggerEvening,
-            onEveningConsumed = { triggerEvening = false },
-        )
-        is Screen.Detail -> DetailScreen(vm, s.id, onBack = { screen = origin }, onEdit = { screen = Screen.Edit(s.id) })
-        is Screen.Edit -> EditScreen(vm, s.id, onDone = { filters.reset(); screen = Screen.Home }, onBack = {
-            screen = if (s.id != null) Screen.Detail(s.id) else Screen.Home
-        })
-        Screen.Journal -> if (LocalPrivacy.current.locked) {
-            Scaffold(bottomBar = { MainNavigation(s) { screen = it } }) { padding ->
-                Box(Modifier.padding(padding)) { PrivateContent {} }
-            }
-        } else JournalScreen(vm, currentDay(vm).value, undoHost(vm)) { screen = it }
-        Screen.Moment -> MomentScreen(vm) { screen = Screen.Home }
-        Screen.Badges -> BadgesScreen(vm, currentDay(vm).value) { screen = Screen.Home }
-        Screen.Capsules -> if (LocalPrivacy.current.locked) {
-            Scaffold { padding -> Box(Modifier.padding(padding)) { PrivateContent {} } }
-        } else TimeCapsuleScreen(vm, currentDay(vm).value) { screen = Screen.Home }
-        Screen.Archived -> ArchivedHabitsScreen(
-            vm,
-            currentDay(vm).value,
-            onOpen = { origin = Screen.Archived; screen = Screen.Detail(it) },
-            onBack = { screen = Screen.Settings },
-        )
-        Screen.Settings -> SettingsScreen(vm, navigate = { screen = it })
-        Screen.WidgetStudio -> com.diaadia.app.widget.WidgetStudioScreen(vm, onBack = { screen = Screen.Settings })
-        Screen.Character -> CharacterSheetScreen(
-            vm = vm,
-            today = currentDay(vm).value,
-            onBack = { screen = origin },
-            onCreateHabit = { screen = Screen.Edit(null) },
-            onOpenHabit = { origin = Screen.Character; screen = Screen.Detail(it) },
-        )
+    val reduceMotion = rememberReduceMotion()
+    fun isTopTab(s: Screen): Boolean =
+        s == Screen.Home || s == Screen.Journal || s == Screen.Stats || s == Screen.Garden || s == Screen.Settings
+
+    // Keep all 5 bottom-bar destinations in one shared slot so tab switches are 0ms instant,
+    // never flicker the NavigationBar, never double-compose HomeScreen, and immediately release Garden 3D WebView.
+    val routeKey: Any = if (isTopTab(screen)) "top_tabs" else screen
+
+    AnimatedContent(
+        targetState = routeKey,
+        transitionSpec = {
+            val returningToTabs = targetState == "top_tabs"
+            sharedAxisXTransform(forward = !returningToTabs, reduceMotion = reduceMotion)
+        },
+        label = "AppScreenTransition",
+    ) { key ->
+        val s = if (key == "top_tabs") screen else key as Screen
+        when (s) {
+            Screen.Home, Screen.Stats, Screen.Garden -> HomeScreen(
+                vm = vm,
+                screen = s,
+                filters = filters,
+                onOpen = { origin = s; screen = Screen.Detail(it) },
+                onAdd = { screen = Screen.Edit(null) },
+                navigate = {
+                    if (it == Screen.Character) origin = s
+                    screen = it
+                },
+                openEveningInitially = triggerEvening,
+                onEveningConsumed = { triggerEvening = false },
+            )
+            is Screen.Detail -> DetailScreen(vm, s.id, onBack = { screen = origin }, onEdit = { screen = Screen.Edit(s.id) })
+            is Screen.Edit -> EditScreen(vm, s.id, onDone = { filters.reset(); screen = Screen.Home }, onBack = {
+                screen = if (s.id != null) Screen.Detail(s.id) else Screen.Home
+            })
+            Screen.Journal -> if (LocalPrivacy.current.locked) {
+                Scaffold(bottomBar = { MainNavigation(s) { screen = it } }) { padding ->
+                    Box(Modifier.padding(padding)) { PrivateContent {} }
+                }
+            } else JournalScreen(vm, currentDay(vm).value, undoHost(vm)) { screen = it }
+            Screen.Moment -> MomentScreen(vm) { screen = Screen.Home }
+            Screen.Badges -> BadgesScreen(vm, currentDay(vm).value) { screen = Screen.Home }
+            Screen.Capsules -> if (LocalPrivacy.current.locked) {
+                Scaffold { padding -> Box(Modifier.padding(padding)) { PrivateContent {} } }
+            } else TimeCapsuleScreen(vm, currentDay(vm).value) { screen = Screen.Home }
+            Screen.Archived -> ArchivedHabitsScreen(
+                vm,
+                currentDay(vm).value,
+                onOpen = { origin = Screen.Archived; screen = Screen.Detail(it) },
+                onBack = { screen = Screen.Settings },
+            )
+            Screen.Settings -> SettingsScreen(vm, navigate = { screen = it })
+            Screen.WidgetStudio -> com.diaadia.app.widget.WidgetStudioScreen(vm, onBack = { screen = Screen.Settings })
+            Screen.Character -> CharacterSheetScreen(
+                vm = vm,
+                today = currentDay(vm).value,
+                onBack = { screen = origin },
+                onCreateHabit = { screen = Screen.Edit(null) },
+                onOpenHabit = { origin = Screen.Character; screen = Screen.Detail(it) },
+            )
+        }
     }
 }
 
@@ -353,10 +378,16 @@ private fun HomeScreen(
     quickEntryHabitId?.let { hid ->
         val item = selectedStats[hid]
         if (item != null) {
+            val recentActivities = remember(journal, entries) {
+                com.diaadia.app.data.normalizeTags(
+                    journal.flatMap { it.activities } + entries.mapNotNull { it.compensatedWith.takeIf { c -> c.isNotBlank() } }
+                )
+            }
             QuickEntryDialog(
                 stats = item,
                 day = selectedDay,
                 shieldsAvailable = shieldsAvailable,
+                recentActivities = recentActivities,
                 onDismiss = { quickEntryHabitId = null },
                 onSave = { edit ->
                     vm.replace(edit)
@@ -368,6 +399,10 @@ private fun HomeScreen(
                 },
                 onFreeze = {
                     vm.freezeDay(item.progress.habit, selectedDay)
+                    quickEntryHabitId = null
+                },
+                onCompensate = { activity, note, alsoJournal ->
+                    vm.compensateDay(item.progress.habit, selectedDay, activity = activity, note = note, alsoLogInJournal = alsoJournal)
                     quickEntryHabitId = null
                 },
             )
@@ -617,7 +652,7 @@ private fun HomeScreen(
                     else {
                         val done = activeOnDay.count { h ->
                             val st = todayStats[h.id] ?: return@count false
-                            d in st.skippedDays || d in st.frozenDays || h.dayMet(d, st.counts[d])
+                            d in st.skippedDays || d in st.frozenDays || d in st.compensatedDays || h.dayMet(d, st.counts[d])
                         }
                         when {
                             done >= activeOnDay.size -> DayStripState.DONE
@@ -636,7 +671,7 @@ private fun HomeScreen(
                     if (!h.isPausedOn(today) && h.isScheduledOn(today) && !st.progress.doneToday && !st.progress.skipped && !st.progress.frozen) st
                     else null
                 }
-                if (pending.size < 2) null
+                if (pending.size < 4) null
                 else {
                     val slot = when (java.time.LocalTime.now().hour) {
                         in 6..11 -> TimeOfDay.MORNING
@@ -697,9 +732,45 @@ private fun HomeScreen(
                 }
                 if (tab == StatsTab.COMPARE) {
                     item { ComparisonControls(comparison) }
-                    if (habits.isEmpty()) item { Text("Crea un hábito para comparar tu progreso.") }
-                    items(habits, key = { it.id }) { habit ->
-                        todayStats[habit.id]?.let { ComparisonCard(it, comparison) }
+                    if (habits.isEmpty()) {
+                        item { Text("Crea un hábito para comparar tu progreso.") }
+                    } else {
+                        val hasAnyComparable = habits.any { habit ->
+                            val st = todayStats[habit.id] ?: return@any false
+                            val ranges = comparison.periods(habit.goalType == GoalType.WEEKLY)
+                            if (ranges.previous.last >= ranges.recent.first) return@any false
+                            val cmp = st.comparePeriods(ranges)
+                            cmp.points != null || cmp.recent.wins > 0 || cmp.previous.wins > 0
+                        }
+                        if (!hasAnyComparable) {
+                            item(key = "compare-empty") {
+                                Card(
+                                    Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                ) {
+                                    Column(
+                                        Modifier.padding(18.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            "Todavía no hay suficientes días cerrados",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            "Cuando completes varios días de tus hábitos verás aquí cómo evoluciona cada uno frente al periodo anterior.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(habits, key = { it.id }) { habit ->
+                                todayStats[habit.id]?.let { ComparisonCard(it, comparison) }
+                            }
+                        }
                     }
                     return@LazyColumn
                 }
@@ -717,10 +788,23 @@ private fun HomeScreen(
                                             day = today,
                                             mood = picked,
                                             note = todayJournalEntry?.note.orEmpty(),
+                                            people = todayJournalEntry?.people.orEmpty(),
+                                            activities = todayJournalEntry?.activities.orEmpty(),
                                         ),
                                     )
                                 },
                                 open = { navigate(Screen.Journal) },
+                            )
+                        }
+                    }
+                    item(key = "life-log-stats") {
+                        PrivateContent {
+                            LifeLogStatsCard(
+                                journalEntries = journal,
+                                habitStats = todayStats.values,
+                                today = today,
+                                periodDays = statsPeriod.days,
+                                onOpenJournal = { navigate(Screen.Journal) },
                             )
                         }
                     }
@@ -795,6 +879,8 @@ private fun HomeScreen(
                                     day = today,
                                     mood = picked,
                                     note = todayJournalEntry?.note.orEmpty(),
+                                    people = todayJournalEntry?.people.orEmpty(),
+                                    activities = todayJournalEntry?.activities.orEmpty(),
                                 ),
                             )
                             val emoji = when (picked) {
@@ -1104,6 +1190,8 @@ private fun DetailScreen(vm: HabitViewModel, id: Long, onBack: () -> Unit, onEdi
             afterWorkoutName = stats.workoutNames[today].orEmpty(),
             beforeWorkoutLogs = stats.workoutLogs[today].orEmpty(),
             afterWorkoutLogs = stats.workoutLogs[today].orEmpty(),
+            beforeCompensatedWith = stats.compensatedDays[today].orEmpty(),
+            afterCompensatedWith = stats.compensatedDays[today].orEmpty(),
         )
         DayEditor(edit, suggestions, shieldsAvailable = shieldsAvailable, dismiss = { editingToday = false }) { updated ->
             vm.replace(updated)
@@ -1216,12 +1304,15 @@ private fun DetailScreen(vm: HabitViewModel, id: Long, onBack: () -> Unit, onEdi
                     if (!habit.archived) personalizedHabitMessage(stats)?.let { message ->
                         Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                     }
-                    Text(when (habit.goalType) {
+                    val goalExplain = when (habit.goalType) {
                         GoalType.MAXIMUM -> "Solo cuentan los días con registro o cero confirmado."
                         GoalType.WEEKLY -> "De lunes a domingo. Cada día suma una vez. Las semanas incompletas solo cuentan si alcanzas la meta."
                         GoalType.MONTHLY -> "Del día 1 a fin de mes. Cada día suma una vez para tu meta mensual."
-                        GoalType.MINIMUM -> "Hoy solo cuenta cuando alcanzas la meta."
-                    }, style = MaterialTheme.typography.bodySmall)
+                        GoalType.MINIMUM -> if (stats.progress.met) null else "Hoy solo cuenta cuando alcanzas la meta."
+                    }
+                    if (goalExplain != null) {
+                        Text(goalExplain, style = MaterialTheme.typography.bodySmall)
+                    }
                     Text(
                         "🛡️ $shieldsAvailable escudos de racha disponibles · Ganas 1 cada 7 metas cumplidas.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1546,7 +1637,7 @@ private fun SettingsScreen(vm: HabitViewModel, navigate: (Screen) -> Unit) {
             }
 
             // 1. Apariencia y widgets
-            SettingsSectionTitle("🎨 Apariencia y widgets")
+            SettingsSectionTitle("Apariencia y widgets", Icons.Rounded.Edit)
             AppearanceSettings()
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -1559,7 +1650,7 @@ private fun SettingsScreen(vm: HabitViewModel, navigate: (Screen) -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("🧩 Diseñador de widgets", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("Diseñador de widgets", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text(
                             "Crea un widget moldeable todo en uno con bloques combinables y colores.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1571,7 +1662,7 @@ private fun SettingsScreen(vm: HabitViewModel, navigate: (Screen) -> Unit) {
             }
 
             // 2. Recordatorios y avisos
-            SettingsSectionTitle("🔔 Recordatorios y rutina")
+            SettingsSectionTitle("Recordatorios y rutina", Icons.Rounded.Notifications)
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -1660,7 +1751,7 @@ private fun SettingsScreen(vm: HabitViewModel, navigate: (Screen) -> Unit) {
             }
 
             // 3. Privacidad, vacaciones y archivo
-            SettingsSectionTitle("🛡️ Privacidad y pausas")
+            SettingsSectionTitle("Privacidad y pausas", Icons.Rounded.Lock)
             PrivacySettings()
             VacationSettings(vm, currentDay(vm).value)
             Card(
@@ -1690,11 +1781,11 @@ private fun SettingsScreen(vm: HabitViewModel, navigate: (Screen) -> Unit) {
             }
 
             // 4. Datos y copias de seguridad
-            SettingsSectionTitle("💾 Copia de seguridad y exportación")
+            SettingsSectionTitle("Copia de seguridad y exportación", Icons.Rounded.CheckCircle)
             BackupSettings(vm)
 
             // 5. Ayuda y actualizaciones
-            SettingsSectionTitle("💡 Ayuda y app")
+            SettingsSectionTitle("Ayuda y app", Icons.Rounded.Info)
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -1734,12 +1825,18 @@ private fun SettingsScreen(vm: HabitViewModel, navigate: (Screen) -> Unit) {
 }
 
 @Composable
-private fun SettingsSectionTitle(text: String) {
-    Text(
-        text,
+private fun SettingsSectionTitle(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    Row(
         Modifier.padding(top = 6.dp, start = 4.dp),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.Bold,
-    )
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+        Text(
+            text,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Bold,
+        )
+    }
 }

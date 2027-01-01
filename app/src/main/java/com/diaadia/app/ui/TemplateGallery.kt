@@ -241,52 +241,69 @@ internal fun TemplateGalleryDialog(
                         }
                     }
 
-                    // 3. Compact Mechanic + Collapsible D&D Attribute Filter Row
+                    // 3. Collapsible Mechanic + D&D Attribute Filters (keeps screen calm on first open!)
                     item {
+                        val activeExtraCount = (if (selectedAttribute != null) 1 else 0) +
+                            (if (selectedMechanic != TemplateMechanicFilter.ALL) 1 else 0)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                item {
-                                    val rpgActive = selectedAttribute != null
-                                    FilterChip(
-                                        selected = rpgActive || showRpgFilterRow,
-                                        onClick = { showRpgFilterRow = !showRpgFilterRow },
-                                        label = {
-                                            Text(
-                                                if (selectedAttribute != null) "${selectedAttribute!!.emoji} ${selectedAttribute!!.shortLabel}"
-                                                else "🎲 D&D",
-                                            )
-                                        },
-                                    )
-                                }
-                                items(TemplateMechanicFilter.entries.filter { it != TemplateMechanicFilter.ALL }) { mech ->
-                                    FilterChip(
-                                        selected = selectedMechanic == mech,
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    selected = showRpgFilterRow || activeExtraCount > 0,
+                                    onClick = { showRpgFilterRow = !showRpgFilterRow },
+                                    label = {
+                                        Text(
+                                            if (activeExtraCount > 0) "Filtros ($activeExtraCount)" else "Filtros · Tipo y D&D",
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    },
+                                )
+                                if (activeExtraCount > 0) {
+                                    TextButton(
                                         onClick = {
-                                            showMineOnly = false
-                                            selectedMechanic = if (selectedMechanic == mech) TemplateMechanicFilter.ALL else mech
+                                            selectedAttribute = null
+                                            selectedMechanic = TemplateMechanicFilter.ALL
                                         },
-                                        label = { Text("${mech.emoji} ${mech.label}") },
-                                    )
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) { Text("Limpiar") }
                                 }
                             }
-                            AnimatedVisibility(visible = showRpgFilterRow || selectedAttribute != null) {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    item {
-                                        FilterChip(
-                                            selected = selectedAttribute == null,
-                                            onClick = { selectedAttribute = null },
-                                            label = { Text("🎲 Todos") },
-                                        )
+                            AnimatedVisibility(visible = showRpgFilterRow || activeExtraCount > 0) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(TemplateMechanicFilter.entries.filter { it != TemplateMechanicFilter.ALL }) { mech ->
+                                            FilterChip(
+                                                selected = selectedMechanic == mech,
+                                                onClick = {
+                                                    showMineOnly = false
+                                                    selectedMechanic = if (selectedMechanic == mech) TemplateMechanicFilter.ALL else mech
+                                                },
+                                                label = { Text("${mech.emoji} ${mech.label}") },
+                                            )
+                                        }
                                     }
-                                    items(rpgAttributes) { attr ->
-                                        FilterChip(
-                                            selected = selectedAttribute == attr,
-                                            onClick = {
-                                                showMineOnly = false
-                                                selectedAttribute = if (selectedAttribute == attr) null else attr
-                                            },
-                                            label = { Text("${attr.emoji} ${attr.label}") },
-                                        )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        item {
+                                            FilterChip(
+                                                selected = selectedAttribute == null,
+                                                onClick = { selectedAttribute = null },
+                                                label = { Text("🎲 Todos") },
+                                            )
+                                        }
+                                        items(rpgAttributes) { attr ->
+                                            FilterChip(
+                                                selected = selectedAttribute == attr,
+                                                onClick = {
+                                                    showMineOnly = false
+                                                    selectedAttribute = if (selectedAttribute == attr) null else attr
+                                                },
+                                                label = { Text("${attr.emoji} ${attr.label}") },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -534,7 +551,7 @@ private fun RoutinePackCard(
     val emojiPreview = remember(templates) { templates.joinToString(" ") { it.emoji } }
     Card(
         onClick = onPreview,
-        modifier = Modifier.width(222.dp),
+        modifier = Modifier.width(244.dp),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer),
     ) {
@@ -543,6 +560,7 @@ private fun RoutinePackCard(
                 Text(pack.emoji, style = MaterialTheme.typography.titleLarge)
                 Text(
                     pack.title,
+                    Modifier.weight(1f),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -837,20 +855,6 @@ private fun SmartTemplateCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-                if (onToggleSelect != null) {
-                    Surface(
-                        onClick = onToggleSelect,
-                        shape = CircleShape,
-                        color = if (multiSelected) colors.primary else colors.surfaceContainerHigh,
-                        contentColor = if (multiSelected) colors.onPrimary else colors.onSurfaceVariant,
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (multiSelected) Icon(Icons.Default.Check, contentDescription = "Deseleccionar", modifier = Modifier.size(16.dp))
-                            else Text("+", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        }
-                    }
                 }
             }
             Row(
